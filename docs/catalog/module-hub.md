@@ -49,6 +49,7 @@ module "hub" {
 | `audit_view_id` | `string` | `"outbox_events_view"` | no | The BigQuery view ID for canonical outbox events |
 | `auth_enforce` | `bool` | `true` | no | Whether to enforce OIDC authentication (Shadow Mode if false) |
 | `authorized_invokers` | `list(string)` | `[]` | no | List of IAM members authorized to invoke the hub directly |
+| `authorized_reporter_sas` | `list(string)` | `[]` | no | List of service account emails authorized to report anomalies or lineage directly to Hub (wired to HUB_AUTHORIZED_REPORTER_SA) |
 | `bigquery_deletion_protection` | `bool` | `true` | no | Whether to enable deletion protection on BigQuery datasets and tables |
 | `bigquery_location` | `string` | `""` | no | The BigQuery dataset location (defaults to region if empty) |
 | `catalog_dataset_id` | `string` | `"supercargo_catalog"` | no | BigQuery dataset ID for asset catalog and health history |

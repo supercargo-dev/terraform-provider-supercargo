@@ -568,6 +568,11 @@ resource "google_cloud_run_v2_service" "hub" {
       }
 
       env {
+        name  = "HUB_AUTHORIZED_REPORTER_SA"
+        value = join(",", var.authorized_reporter_sas)
+      }
+
+      env {
         name  = "LINEAGE_BACKPUSH_ENABLED"
         value = tostring(var.lineage_backpush_enabled)
       }
