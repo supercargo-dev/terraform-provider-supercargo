@@ -81,6 +81,19 @@ variable "authorized_invokers" {
   default     = []
 }
 
+variable "authorized_reporter_sas" {
+  description = "List of service account emails authorized to report anomalies or lineage directly to Hub (wired to HUB_AUTHORIZED_REPORTER_SA)"
+  type        = list(string)
+  default     = []
+  validation {
+    condition = alltrue([
+      for sa in var.authorized_reporter_sas :
+      trimspace(sa) != "" && !can(regex(",", sa))
+    ])
+    error_message = "Each entry in authorized_reporter_sas must be a non-empty principal string without commas."
+  }
+}
+
 variable "auth_enforce" {
   description = "Whether to enforce OIDC authentication (Shadow Mode if false)"
   type        = bool

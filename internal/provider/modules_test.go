@@ -8087,3 +8087,101 @@ func TestModules_HubFieldEdgesContractSchemaParity_AST(t *testing.T) {
 		}
 	}
 }
+
+func TestModules_HubAuthorizedReporterSAs_AST(t *testing.T) {
+	t.Parallel()
+	hubDir := filepath.Join("..", "..", "modules", "hub")
+
+	t.Run("VariableDefinitionAndValidation", func(t *testing.T) {
+		t.Parallel()
+		parser := hclparse.NewParser()
+		varFile, varBody := parseHCLFileAST(t, parser, filepath.Join(hubDir, "variables.tf"))
+
+		var reporterVar *hclsyntax.Block
+		for _, blk := range varBody.Blocks {
+			if blk.Type == "variable" && len(blk.Labels) == 1 && blk.Labels[0] == "authorized_reporter_sas" {
+				reporterVar = blk
+				break
+			}
+		}
+		require.NotNil(t, reporterVar, "modules/hub/variables.tf must define variable \"authorized_reporter_sas\"")
+
+		typeAttr, hasType := reporterVar.Body.Attributes["type"]
+		require.True(t, hasType, "authorized_reporter_sas missing type attribute")
+		assert.Equal(t, "list(string)", getExprSource(varFile, typeAttr.Expr))
+
+		defAttr, hasDef := reporterVar.Body.Attributes["default"]
+		require.True(t, hasDef, "authorized_reporter_sas missing default attribute")
+		assert.Equal(t, "[]", getExprSource(varFile, defAttr.Expr))
+
+		descAttr, hasDesc := reporterVar.Body.Attributes["description"]
+		require.True(t, hasDesc, "authorized_reporter_sas missing description attribute")
+		assert.NotEmpty(t, strings.Trim(getExprSource(varFile, descAttr.Expr), `"`))
+
+		var valBlk *hclsyntax.Block
+		for _, sub := range reporterVar.Body.Blocks {
+			if sub.Type == "validation" {
+				valBlk = sub
+				break
+			}
+		}
+		require.NotNil(t, valBlk, "authorized_reporter_sas must include a validation block rejecting empty/whitespace entries")
+		condAttr, hasCond := valBlk.Body.Attributes["condition"]
+		require.True(t, hasCond, "validation block missing condition")
+		condSrc := getExprSource(varFile, condAttr.Expr)
+		assert.Contains(t, condSrc, "trimspace", "validation condition must reject whitespace-only strings")
+		assert.Contains(t, condSrc, `","`, "validation condition must reject comma-containing entries")
+		errAttr, hasErr := valBlk.Body.Attributes["error_message"]
+		require.True(t, hasErr, "validation block missing error_message")
+		assert.NotEmpty(t, strings.Trim(getExprSource(varFile, errAttr.Expr), `"`))
+	})
+
+	t.Run("CloudRunHubEnvWiring", func(t *testing.T) {
+		t.Parallel()
+		parser := hclparse.NewParser()
+		mainFile, mainBody := parseHCLFileAST(t, parser, filepath.Join(hubDir, "main.tf"))
+
+		var hubSvc *hclsyntax.Block
+		for _, blk := range mainBody.Blocks {
+			if blk.Type == "resource" && len(blk.Labels) == 2 && blk.Labels[0] == "google_cloud_run_v2_service" && blk.Labels[1] == "hub" {
+				hubSvc = blk
+				break
+			}
+		}
+		require.NotNil(t, hubSvc, "modules/hub/main.tf missing resource \"google_cloud_run_v2_service\" \"hub\"")
+
+		var containerBlk *hclsyntax.Block
+		for _, tBlk := range hubSvc.Body.Blocks {
+			if tBlk.Type == "template" {
+				for _, cBlk := range tBlk.Body.Blocks {
+					if cBlk.Type == "containers" {
+						containerBlk = cBlk
+						break
+					}
+				}
+			}
+		}
+		require.NotNil(t, containerBlk, "google_cloud_run_v2_service.hub missing template.containers block")
+
+		var foundValue string
+		var foundEnv bool
+		for _, sub := range containerBlk.Body.Blocks {
+			if sub.Type != "env" {
+				continue
+			}
+			nameAttr, hasName := sub.Body.Attributes["name"]
+			if !hasName {
+				continue
+			}
+			if getExprSource(mainFile, nameAttr.Expr) == `"HUB_AUTHORIZED_REPORTER_SA"` {
+				foundEnv = true
+				valAttr, hasVal := sub.Body.Attributes["value"]
+				require.True(t, hasVal, "HUB_AUTHORIZED_REPORTER_SA env block missing value attribute")
+				foundValue = getExprSource(mainFile, valAttr.Expr)
+				break
+			}
+		}
+		require.True(t, foundEnv, "google_cloud_run_v2_service.hub missing env block for HUB_AUTHORIZED_REPORTER_SA")
+		assert.Equal(t, `join(",", var.authorized_reporter_sas)`, foundValue)
+	})
+}
