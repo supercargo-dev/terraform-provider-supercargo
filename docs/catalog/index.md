@@ -31,6 +31,7 @@ Data Product and Gateway infrastructure are declaratively compiled via `modules/
 ## Modules
 * [analytics_github_sync Module](module-analytics_github_sync.md)
 * [analytics_runner Module](module-analytics_runner.md)
+* [bento_ingress Module](module-bento_ingress.md)
 * [data_product Module](module-data_product.md)
 * [dataplex_taxonomy Module](module-dataplex_taxonomy.md)
 * [docs_portal Module](module-docs_portal.md)
@@ -38,7 +39,6 @@ Data Product and Gateway infrastructure are declaratively compiled via `modules/
 * [gh-wif Module](module-gh-wif.md)
 * [global_telemetry_share Module](module-global_telemetry_share.md)
 * [hub Module](module-hub.md)
-* [loader Module](module-loader.md)
 * [metadata_shovel Module](module-metadata_shovel.md)
 * [monitoring_control_plane Module](module-monitoring_control_plane.md)
 * [security_vault Module](module-security_vault.md)
