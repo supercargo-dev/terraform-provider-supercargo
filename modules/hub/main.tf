@@ -24,6 +24,7 @@ resource "google_project_service" "hub_apis" {
     "monitoring.googleapis.com",
     "logging.googleapis.com",
     "pubsub.googleapis.com",
+    "secretmanager.googleapis.com",
   ])
 
   project            = var.project_id
@@ -2578,6 +2579,16 @@ resource "google_cloud_run_v2_service" "console" {
       }
 
       env {
+        name  = "GITHUB_APP_URL"
+        value = var.github_app_enabled ? google_cloud_run_v2_service.github_app[0].uri : ""
+      }
+
+      env {
+        name  = "GITHUB_APP_OIDC_AUDIENCE"
+        value = var.github_app_enabled ? (var.github_app_oidc_audience != "" ? var.github_app_oidc_audience : (var.oidc_audience != "" ? trimspace(split(",", var.oidc_audience)[0]) : google_cloud_run_v2_service.github_app[0].uri)) : ""
+      }
+
+      env {
         name  = "FORCE_DEPLOY"
         value = var.force_deploy_trigger
       }
@@ -2646,6 +2657,344 @@ resource "google_iap_web_cloud_run_service_iam_member" "console_iap_accessors" {
   cloud_run_service_name = google_cloud_run_v2_service.console[0].name
   role                   = "roles/iap.httpsResourceAccessor"
   member                 = each.value
+}
+
+# ----------------------------------------------------------------------------------------------------------------------
+# GITHUB APP COMPANION SERVICE (Zero-Install PR Guardrails & Coding-Agent Onboarding)
+# ----------------------------------------------------------------------------------------------------------------------
+
+resource "google_service_account" "github_app_runtime" {
+  count        = var.github_app_enabled ? 1 : 0
+  project      = var.project_id
+  account_id   = "github-app-sa${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
+  display_name = "Supercargo GitHub App Companion Runtime Service Account"
+  depends_on   = [time_sleep.wait_for_apis]
+}
+
+resource "google_cloud_run_v2_service_iam_member" "github_app_hub_invoker" {
+  count    = var.github_app_enabled ? 1 : 0
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.hub.name
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${google_service_account.github_app_runtime[0].email}"
+}
+
+resource "google_project_iam_member" "github_app_datastore_user" {
+  count      = var.github_app_enabled ? 1 : 0
+  project    = var.firestore_project_id
+  role       = "roles/datastore.user"
+  member     = "serviceAccount:${google_service_account.github_app_runtime[0].email}"
+  depends_on = [time_sleep.wait_for_apis]
+}
+
+resource "google_firestore_field" "github_app_watches_ttl" {
+  count      = var.github_app_enabled ? 1 : 0
+  project    = var.project_id
+  collection = "github_app_pr_watches"
+  field      = "expires_at"
+
+  ttl_config {}
+
+  depends_on = [google_firestore_database.database]
+}
+
+resource "google_pubsub_topic_iam_member" "github_app_telemetry_publisher" {
+  count      = var.github_app_enabled ? 1 : 0
+  project    = var.project_id
+  topic      = var.github_app_telemetry_topic
+  role       = "roles/pubsub.publisher"
+  member     = "serviceAccount:${google_service_account.github_app_runtime[0].email}"
+  depends_on = [time_sleep.wait_for_apis]
+}
+
+resource "google_secret_manager_secret" "github_app_private_key" {
+  count     = var.github_app_enabled && var.github_app_private_key_secret_id == "" ? 1 : 0
+  project   = var.project_id
+  secret_id = "supercargo-github-app-private-key${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
+
+  replication {
+    auto {}
+  }
+
+  depends_on = [time_sleep.wait_for_apis]
+}
+
+resource "google_secret_manager_secret_version" "github_app_private_key" {
+  count       = var.github_app_enabled && var.github_app_private_key_secret_id == "" ? 1 : 0
+  secret      = google_secret_manager_secret.github_app_private_key[0].id
+  secret_data = "PLACEHOLDER_CHANGE_ME"
+
+  lifecycle {
+    ignore_changes = [secret_data]
+  }
+}
+
+resource "google_secret_manager_secret_iam_member" "github_app_private_key_accessor" {
+  count     = var.github_app_enabled ? 1 : 0
+  project   = var.project_id
+  secret_id = var.github_app_private_key_secret_id != "" ? var.github_app_private_key_secret_id : google_secret_manager_secret.github_app_private_key[0].secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.github_app_runtime[0].email}"
+}
+
+resource "google_secret_manager_secret" "github_app_webhook_secret" {
+  count     = var.github_app_enabled && var.github_app_webhook_secret_id == "" ? 1 : 0
+  project   = var.project_id
+  secret_id = "supercargo-github-app-webhook-secret${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
+
+  replication {
+    auto {}
+  }
+
+  depends_on = [time_sleep.wait_for_apis]
+}
+
+resource "google_secret_manager_secret_version" "github_app_webhook_secret" {
+  count       = var.github_app_enabled && var.github_app_webhook_secret_id == "" ? 1 : 0
+  secret      = google_secret_manager_secret.github_app_webhook_secret[0].id
+  secret_data = "PLACEHOLDER_CHANGE_ME"
+
+  lifecycle {
+    ignore_changes = [secret_data]
+  }
+}
+
+resource "google_secret_manager_secret_iam_member" "github_app_webhook_secret_accessor" {
+  count     = var.github_app_enabled ? 1 : 0
+  project   = var.project_id
+  secret_id = var.github_app_webhook_secret_id != "" ? var.github_app_webhook_secret_id : google_secret_manager_secret.github_app_webhook_secret[0].secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.github_app_runtime[0].email}"
+}
+
+resource "google_service_account" "github_app_health_push_invoker" {
+  count        = var.github_app_enabled && var.enable_health_mesh ? 1 : 0
+  project      = var.project_id
+  account_id   = "github-app-push-sa${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
+  display_name = "Supercargo GitHub App Health Events Push Invoker SA"
+  depends_on   = [time_sleep.wait_for_apis]
+}
+
+resource "google_service_account_iam_member" "pubsub_github_app_health_token_creator" {
+  count              = var.github_app_enabled && var.enable_health_mesh ? 1 : 0
+  service_account_id = google_service_account.github_app_health_push_invoker[0].name
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = "serviceAccount:service-${var.project_number != "" ? var.project_number : data.google_project.project.number}@gcp-sa-pubsub.iam.gserviceaccount.com"
+}
+
+resource "google_cloud_run_v2_service" "github_app" {
+  count               = var.github_app_enabled ? 1 : 0
+  provider            = google-beta
+  project             = var.project_id
+  name                = "supercargo-github-app${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
+  location            = var.region
+  ingress             = "INGRESS_TRAFFIC_ALL"
+  custom_audiences    = var.github_app_oidc_audience != "" ? [var.github_app_oidc_audience] : (var.oidc_audience != "" ? [var.oidc_audience] : [])
+  deletion_protection = false
+
+  depends_on = [
+    time_sleep.wait_for_apis,
+    google_project_iam_member.github_app_datastore_user,
+    google_secret_manager_secret_iam_member.github_app_private_key_accessor,
+    google_secret_manager_secret_iam_member.github_app_webhook_secret_accessor,
+    google_secret_manager_secret_version.github_app_private_key,
+    google_secret_manager_secret_version.github_app_webhook_secret,
+  ]
+
+  template {
+    service_account = google_service_account.github_app_runtime[0].email
+
+    scaling {
+      min_instance_count = 0
+      max_instance_count = var.github_app_max_instances
+    }
+
+    containers {
+      image = "${var.region}-docker.pkg.dev/${var.image_project_id}/hub/supercargo-github-app:${var.github_app_image_tag == "" ? "latest" : var.github_app_image_tag}"
+
+      ports {
+        container_port = 8086
+      }
+
+      resources {
+        cpu_idle = true
+        limits = {
+          cpu    = "1"
+          memory = "512Mi"
+        }
+      }
+
+      env {
+        name  = "ENVIRONMENT"
+        value = var.environment
+      }
+
+      env {
+        name  = "GCP_PROJECT_ID"
+        value = var.project_id
+      }
+
+      env {
+        name  = "FIRESTORE_PROJECT_ID"
+        value = var.firestore_project_id
+      }
+
+      env {
+        name  = "HUB_URL"
+        value = google_cloud_run_v2_service.hub.uri
+      }
+
+      env {
+        name  = "HUB_OIDC_AUDIENCE"
+        value = var.oidc_audience != "" ? trimspace(split(",", var.oidc_audience)[0]) : google_cloud_run_v2_service.hub.uri
+      }
+
+      env {
+        name  = "OIDC_AUDIENCE"
+        value = var.github_app_oidc_audience != "" ? var.github_app_oidc_audience : var.oidc_audience
+      }
+
+      env {
+        name  = "AUTH_ENFORCE"
+        value = var.auth_enforce ? "true" : "false"
+      }
+
+      env {
+        name  = "GITHUB_APP_ID"
+        value = var.github_app_id
+      }
+
+      env {
+        name = "GITHUB_APP_PRIVATE_KEY"
+        value_source {
+          secret_key_ref {
+            secret  = var.github_app_private_key_secret_id != "" ? var.github_app_private_key_secret_id : google_secret_manager_secret.github_app_private_key[0].secret_id
+            version = "latest"
+          }
+        }
+      }
+
+      env {
+        name = "GITHUB_WEBHOOK_SECRET"
+        value_source {
+          secret_key_ref {
+            secret  = var.github_app_webhook_secret_id != "" ? var.github_app_webhook_secret_id : google_secret_manager_secret.github_app_webhook_secret[0].secret_id
+            version = "latest"
+          }
+        }
+      }
+
+      env {
+        name  = "TELEMETRY_TOPIC"
+        value = var.github_app_telemetry_topic
+      }
+
+      env {
+        name  = "TELEMETRY_MASTER_SALT"
+        value = var.github_app_telemetry_identity_salt
+      }
+
+      env {
+        name  = "GITHUB_APP_HEALTH_PUSH_SA"
+        value = var.enable_health_mesh ? google_service_account.github_app_health_push_invoker[0].email : ""
+      }
+
+      env {
+        name  = "GITHUB_APP_TRUSTED_IAP_PROXIES"
+        value = var.console_enabled ? google_service_account.console_runtime[0].email : ""
+      }
+
+      env {
+        name  = "CONSOLE_IAP_AUDIENCE"
+        value = local.console_iap_audience
+      }
+
+      env {
+        name  = "GITHUB_APP_ALLOWED_PRINCIPALS"
+        value = join(",", compact(var.github_app_allowed_principals))
+      }
+
+      env {
+        name  = "FORCE_DEPLOY"
+        value = var.force_deploy_trigger
+      }
+
+      startup_probe {
+        http_get {
+          path = "/healthz"
+          port = 8086
+        }
+        initial_delay_seconds = 0
+        period_seconds        = 5
+        timeout_seconds       = 2
+        failure_threshold     = 12
+      }
+
+      liveness_probe {
+        http_get {
+          path = "/healthz"
+          port = 8086
+        }
+        period_seconds    = 10
+        timeout_seconds   = 2
+        failure_threshold = 3
+      }
+    }
+  }
+
+  traffic {
+    type    = "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+    percent = 100
+  }
+
+  lifecycle {
+    ignore_changes = [
+      template[0].containers[0].image,
+      client,
+      client_version
+    ]
+  }
+}
+
+resource "google_cloud_run_v2_service_iam_member" "github_app_webhook_public_invoker" {
+  count    = var.github_app_enabled ? 1 : 0
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.github_app[0].name
+  role     = "roles/run.invoker"
+  member   = "allUsers"
+}
+
+resource "google_pubsub_subscription" "github_app_health_events_push" {
+  count   = var.github_app_enabled && var.enable_health_mesh ? 1 : 0
+  project = var.project_id
+  name    = "github-app-health-events-push${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
+  topic   = google_pubsub_topic.health_events[0].name
+
+  ack_deadline_seconds = 60
+
+  push_config {
+    push_endpoint = "${google_cloud_run_v2_service.github_app[0].uri}/webhooks/hub-health"
+    oidc_token {
+      service_account_email = google_service_account.github_app_health_push_invoker[0].email
+      audience              = var.github_app_oidc_audience != "" ? var.github_app_oidc_audience : (var.oidc_audience != "" ? trimspace(split(",", var.oidc_audience)[0]) : google_cloud_run_v2_service.github_app[0].uri)
+    }
+  }
+
+  retry_policy {
+    minimum_backoff = "10s"
+    maximum_backoff = "600s"
+  }
+
+  expiration_policy {
+    ttl = ""
+  }
+
+  depends_on = [
+    google_service_account_iam_member.pubsub_github_app_health_token_creator,
+    google_cloud_run_v2_service_iam_member.github_app_webhook_public_invoker,
+  ]
 }
 
 

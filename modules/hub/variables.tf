@@ -431,6 +431,67 @@ variable "console_telemetry_identity_salt" {
   default     = ""
 }
 
+variable "github_app_enabled" {
+  description = "Whether to deploy the Supercargo GitHub App companion Cloud Run service"
+  type        = bool
+  default     = false
+}
+
+variable "github_app_image_tag" {
+  description = "The image tag for the supercargo-github-app service (Git SHA). Optional for local infra updates."
+  type        = string
+  default     = ""
+}
+
+variable "github_app_max_instances" {
+  description = "The maximum number of instances for the GitHub App companion service"
+  type        = number
+  default     = 3
+}
+
+variable "github_app_id" {
+  description = "The GitHub App ID configured for PR guardrail verification and coding-agent onboarding"
+  type        = string
+  default     = ""
+}
+
+variable "github_app_private_key_secret_id" {
+  description = "Optional existing Secret Manager secret ID holding the GitHub App RS256 private key PEM. When empty, the module creates a managed secret placeholder."
+  type        = string
+  default     = ""
+}
+
+variable "github_app_webhook_secret_id" {
+  description = "Optional existing Secret Manager secret ID holding the GitHub App webhook HMAC secret. When empty, the module creates a managed secret placeholder."
+  type        = string
+  default     = ""
+}
+
+variable "github_app_oidc_audience" {
+  description = "Custom OIDC audience for the GitHub App companion service (falls back to var.oidc_audience or service URI)"
+  type        = string
+  default     = ""
+}
+
+variable "github_app_telemetry_topic" {
+  description = "Pub/Sub topic ID for anonymized GitHub App Sentinel intervention telemetry"
+  type        = string
+  default     = "supercargo-platform-telemetry"
+}
+
+variable "github_app_telemetry_identity_salt" {
+  description = "Identity salt for GitHub App telemetry pseudonymization (sensitive; must be provided explicitly in production with no deterministic fallback)"
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "github_app_allowed_principals" {
+  description = "List of additional authenticated principal emails or groups authorized to invoke /api/v1/github/onboard"
+  type        = list(string)
+  default     = []
+}
+
 # --- Cloud Monitoring Pack Variables ---
 
 variable "enable_monitoring" {
