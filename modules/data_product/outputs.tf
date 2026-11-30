@@ -108,6 +108,11 @@ output "dlt_scheduler_service_account_email" {
   value       = length(local.dlt_input_ports) > 0 ? local.dlt_scheduler_sa_email : null
 }
 
+output "dlt_gsheet_state_bucket_name" {
+  description = "The name of the GCS state bucket provisioned for Google Sheets DLT input ports (null if no Google Sheets ports declared)"
+  value       = length(google_storage_bucket.dlt_gsheet_state) > 0 ? google_storage_bucket.dlt_gsheet_state[0].name : null
+}
+
 output "dashboard_id" {
   description = "The resource ID of the Data Product Cloud Monitoring dashboard"
   value       = module.gateway.dashboard_id

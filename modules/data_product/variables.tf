@@ -432,6 +432,18 @@ variable "environment" {
   default     = "dev"
 }
 
+variable "dlt_job_invoker_members" {
+  description = "List of IAM members (e.g., Apps Script or workflow service accounts) granted least-privilege roles/run.invoker on Google Sheets DLT Cloud Run v2 Jobs. Never grants roles/run.developer or runWithOverrides."
+  type        = list(string)
+  default     = []
+}
+
+variable "dlt_gsheet_state_bucket_prefix" {
+  description = "Optional prefix prepended to the deterministic GCS state bucket name provisioned for Google Sheets DLT input ports."
+  type        = string
+  default     = ""
+}
+
 variable "bento_image" {
   description = "Container image URI for Bento ingress Cloud Run services."
   type        = string
