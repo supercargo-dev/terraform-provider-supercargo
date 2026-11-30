@@ -81,6 +81,16 @@ module "hub" {
 | `firestore_project_id` | `string` | *required* | no | Project ID where Firestore resides |
 | `force_deploy_trigger` | `string` | `"static"` | no | A value that, when changed, triggers a new Cloud Run revision (e.g. git SHA or image digest). Use 'latest' or a fixed value for idempotency. |
 | `gateway_service_account_email` | `string` | `null` | no | The service account email of the Ingestion Gateway |
+| `github_app_allowed_principals` | `list(string)` | `[]` | no | List of additional authenticated principal emails or groups authorized to invoke /api/v1/github/onboard |
+| `github_app_enabled` | `bool` | `false` | no | Whether to deploy the Supercargo GitHub App companion Cloud Run service |
+| `github_app_id` | `string` | `""` | no | The GitHub App ID configured for PR guardrail verification and coding-agent onboarding |
+| `github_app_image_tag` | `string` | `""` | no | The image tag for the supercargo-github-app service (Git SHA). Optional for local infra updates. |
+| `github_app_max_instances` | `number` | `3` | no | The maximum number of instances for the GitHub App companion service |
+| `github_app_oidc_audience` | `string` | `""` | no | Custom OIDC audience for the GitHub App companion service (falls back to var.oidc_audience or service URI) |
+| `github_app_private_key_secret_id` | `string` | `""` | no | Optional existing Secret Manager secret ID holding the GitHub App RS256 private key PEM. When empty, the module creates a managed secret placeholder. |
+| `github_app_telemetry_identity_salt` | `string` | (sensitive) | yes | Identity salt for GitHub App telemetry pseudonymization (sensitive; must be provided explicitly in production with no deterministic fallback) |
+| `github_app_telemetry_topic` | `string` | `"supercargo-platform-telemetry"` | no | Pub/Sub topic ID for anonymized GitHub App Sentinel intervention telemetry |
+| `github_app_webhook_secret_id` | `string` | `""` | no | Optional existing Secret Manager secret ID holding the GitHub App webhook HMAC secret. When empty, the module creates a managed secret placeholder. |
 | `health_events_topic` | `string` | `"supercargo-health-events"` | no | Base Pub/Sub topic name for asset health transition events |
 | `health_history_table_id` | `string` | `"asset_health_history"` | no | BigQuery table ID for asset health transition history |
 | `hub_image_tag` | `string` | `""` | no | The image tag for the hub service (Git SHA). Optional for local infra updates. |
@@ -148,6 +158,9 @@ module "hub" {
 | `field_edges_subscription_name` | no | The Pub/Sub BigQuery subscription name for column-level field edge CDC events |
 | `field_edges_table_id` | no | The BigQuery table ID for column-level field lineage edges |
 | `field_edges_topic_name` | no | The Pub/Sub topic name for column-level field edge CDC events |
+| `github_app_service_account_email` | no | The service account email of the Supercargo GitHub App companion service |
+| `github_app_service_name` | no | The name of the Supercargo GitHub App companion Cloud Run service |
+| `github_app_service_url` | no | The URI of the Supercargo GitHub App companion Cloud Run service |
 | `health_events_subscription_name` | no | The Pub/Sub BigQuery subscription name for health events |
 | `health_events_topic_id` | no | The Pub/Sub topic ID for asset health transition events |
 | `health_events_topic_name` | no | The Pub/Sub topic name for asset health transition events |

@@ -27,6 +27,7 @@ func TestModules_CloudRunLifecycleDecoupling(t *testing.T) {
 		{moduleName: "hub", resourceName: "shovel"},
 		{moduleName: "hub", resourceName: "mcp"},
 		{moduleName: "hub", resourceName: "console"},
+		{moduleName: "hub", resourceName: "github_app"},
 		{moduleName: "vault", resourceName: "vault"},
 		{moduleName: "gateway", resourceName: "gateway"},
 		{moduleName: "loader", resourceName: "loader"},
@@ -4436,6 +4437,7 @@ func TestModules_ControlPlaneModuleVariablesAndEnv(t *testing.T) {
 			{moduleName: "hub", resourceName: "shovel", maxInstancesVar: "shovel_max_instances", maxInstancesExpr: "var.shovel_max_instances"},
 			{moduleName: "hub", resourceName: "mcp", maxInstancesVar: "mcp_max_instances", maxInstancesExpr: "var.mcp_max_instances"},
 			{moduleName: "hub", resourceName: "console", maxInstancesVar: "console_max_instances", maxInstancesExpr: "var.console_max_instances"},
+			{moduleName: "hub", resourceName: "github_app", maxInstancesVar: "github_app_max_instances", maxInstancesExpr: "var.github_app_max_instances"},
 			{moduleName: "vault", resourceName: "vault", maxInstancesVar: "max_instances", maxInstancesExpr: "var.max_instances"},
 			{moduleName: "gateway", resourceName: "gateway", maxInstancesVar: "max_instances", maxInstancesExpr: "var.max_instances"},
 			{moduleName: "loader", resourceName: "loader", maxInstancesVar: "max_instances", maxInstancesExpr: "var.max_instances"},
@@ -8185,5 +8187,261 @@ func TestModules_HubAuthorizedReporterSAs_AST(t *testing.T) {
 		}
 		require.True(t, foundEnv, "google_cloud_run_v2_service.hub missing env block for HUB_AUTHORIZED_REPORTER_SA")
 		assert.Equal(t, `join(",", var.authorized_reporter_sas)`, foundValue)
+	})
+}
+
+func TestModules_HubGitHubAppCompanionService_AST(t *testing.T) {
+	t.Parallel()
+	hubDir := filepath.Join("..", "..", "modules", "hub")
+
+	t.Run("VariablesAndSensitiveSalt", func(t *testing.T) {
+		t.Parallel()
+		parser := hclparse.NewParser()
+		varFile, varBody := parseHCLFileAST(t, parser, filepath.Join(hubDir, "variables.tf"))
+
+		expectedVars := map[string]struct {
+			varType     string
+			defaultExpr string
+			sensitive   bool
+		}{
+			"github_app_enabled":                 {varType: "bool", defaultExpr: "false"},
+			"github_app_image_tag":               {varType: "string", defaultExpr: `""`},
+			"github_app_max_instances":           {varType: "number", defaultExpr: "3"},
+			"github_app_id":                      {varType: "string", defaultExpr: `""`},
+			"github_app_private_key_secret_id":   {varType: "string", defaultExpr: `""`},
+			"github_app_webhook_secret_id":       {varType: "string", defaultExpr: `""`},
+			"github_app_oidc_audience":           {varType: "string", defaultExpr: `""`},
+			"github_app_telemetry_topic":         {varType: "string", defaultExpr: `"supercargo-platform-telemetry"`},
+			"github_app_telemetry_identity_salt": {varType: "string", defaultExpr: `""`, sensitive: true},
+			"github_app_allowed_principals":      {varType: "list(string)", defaultExpr: "[]"},
+		}
+
+		seenVars := make(map[string]*hclsyntax.Block)
+		for _, blk := range varBody.Blocks {
+			if blk.Type == "variable" && len(blk.Labels) == 1 {
+				seenVars[blk.Labels[0]] = blk
+			}
+		}
+
+		// Ensure dead github_app_allowed_invokers variable is NOT present.
+		_, hasDeadInvokers := seenVars["github_app_allowed_invokers"]
+		assert.False(t, hasDeadInvokers, "dead variable github_app_allowed_invokers must not exist")
+
+		for name, spec := range expectedVars {
+			blk, ok := seenVars[name]
+			require.True(t, ok, "modules/hub/variables.tf missing variable %q", name)
+
+			typeAttr, hasType := blk.Body.Attributes["type"]
+			require.True(t, hasType, "variable %q missing type", name)
+			assert.Equal(t, spec.varType, getExprSource(varFile, typeAttr.Expr), "variable %q type mismatch", name)
+
+			defAttr, hasDef := blk.Body.Attributes["default"]
+			require.True(t, hasDef, "variable %q missing default", name)
+			assert.Equal(t, spec.defaultExpr, getExprSource(varFile, defAttr.Expr), "variable %q default mismatch", name)
+
+			if spec.sensitive {
+				sensAttr, hasSens := blk.Body.Attributes["sensitive"]
+				require.True(t, hasSens, "variable %q must set sensitive = true", name)
+				assert.Equal(t, "true", getExprSource(varFile, sensAttr.Expr), "variable %q sensitive mismatch", name)
+			}
+		}
+	})
+
+	t.Run("OutputsConfigured", func(t *testing.T) {
+		t.Parallel()
+		parser := hclparse.NewParser()
+		outFile, outBody := parseHCLFileAST(t, parser, filepath.Join(hubDir, "outputs.tf"))
+
+		expectedOutputs := map[string]string{
+			"github_app_service_url":           "var.github_app_enabled ? google_cloud_run_v2_service.github_app[0].uri : null",
+			"github_app_service_name":          "var.github_app_enabled ? google_cloud_run_v2_service.github_app[0].name : null",
+			"github_app_service_account_email": "var.github_app_enabled ? google_service_account.github_app_runtime[0].email : null",
+		}
+
+		seenOutputs := make(map[string]*hclsyntax.Block)
+		for _, blk := range outBody.Blocks {
+			if blk.Type == "output" && len(blk.Labels) == 1 {
+				seenOutputs[blk.Labels[0]] = blk
+			}
+		}
+
+		for name, wantVal := range expectedOutputs {
+			blk, ok := seenOutputs[name]
+			require.True(t, ok, "modules/hub/outputs.tf missing output %q", name)
+			valAttr, hasVal := blk.Body.Attributes["value"]
+			require.True(t, hasVal, "output %q missing value", name)
+			assert.Equal(t, wantVal, getExprSource(outFile, valAttr.Expr))
+		}
+	})
+
+	t.Run("ResourcesIAMSecretManagerFirestoreAndConsoleWiring", func(t *testing.T) {
+		t.Parallel()
+		parser := hclparse.NewParser()
+		mainFile, mainBody := parseHCLFileAST(t, parser, filepath.Join(hubDir, "main.tf"))
+
+		// Verify secretmanager.googleapis.com enabled in hub_apis and no deterministic github_app salt fallback in locals.
+		var hubAPIsBlk *hclsyntax.Block
+		for _, blk := range mainBody.Blocks {
+			if blk.Type == "locals" {
+				for attrName := range blk.Body.Attributes {
+					assert.NotContains(t, attrName, "github_app_telemetry_identity_salt", "locals must not define a deterministic fallback for github_app_telemetry_identity_salt")
+				}
+			}
+			if blk.Type == "resource" && len(blk.Labels) == 2 && blk.Labels[0] == "google_project_service" && blk.Labels[1] == "hub_apis" {
+				hubAPIsBlk = blk
+			}
+		}
+		require.NotNil(t, hubAPIsBlk, "google_project_service.hub_apis missing")
+		forEachAttr, hasForEach := hubAPIsBlk.Body.Attributes["for_each"]
+		require.True(t, hasForEach)
+		assert.Contains(t, getExprSource(mainFile, forEachAttr.Expr), `"secretmanager.googleapis.com"`)
+
+		resources := make(map[string]*hclsyntax.Block)
+		for _, blk := range mainBody.Blocks {
+			if blk.Type == "resource" && len(blk.Labels) == 2 {
+				resources[blk.Labels[0]+"."+blk.Labels[1]] = blk
+			}
+		}
+
+		requiredResources := []string{
+			"google_service_account.github_app_runtime",
+			"google_cloud_run_v2_service_iam_member.github_app_hub_invoker",
+			"google_project_iam_member.github_app_datastore_user",
+			"google_firestore_field.github_app_watches_ttl",
+			"google_pubsub_topic_iam_member.github_app_telemetry_publisher",
+			"google_secret_manager_secret.github_app_private_key",
+			"google_secret_manager_secret_version.github_app_private_key",
+			"google_secret_manager_secret_iam_member.github_app_private_key_accessor",
+			"google_secret_manager_secret.github_app_webhook_secret",
+			"google_secret_manager_secret_version.github_app_webhook_secret",
+			"google_secret_manager_secret_iam_member.github_app_webhook_secret_accessor",
+			"google_cloud_run_v2_service.github_app",
+			"google_cloud_run_v2_service_iam_member.github_app_webhook_public_invoker",
+			"google_service_account.github_app_health_push_invoker",
+			"google_service_account_iam_member.pubsub_github_app_health_token_creator",
+			"google_pubsub_subscription.github_app_health_events_push",
+		}
+		for _, resKey := range requiredResources {
+			_, ok := resources[resKey]
+			require.True(t, ok, "modules/hub/main.tf missing resource %s", resKey)
+		}
+
+		// Verify dead github_app_allowed_invokers is absent from main.tf.
+		mainBytes, err := os.ReadFile(filepath.Join(hubDir, "main.tf"))
+		require.NoError(t, err)
+		assert.NotContains(t, string(mainBytes), "github_app_allowed_invokers")
+
+		// Verify Cloud Run service ingress = INGRESS_TRAFFIC_ALL, port 8086, probes, cpu_idle = true, and env vars.
+		svcBlk := resources["google_cloud_run_v2_service.github_app"]
+		ingressAttr, hasIngress := svcBlk.Body.Attributes["ingress"]
+		require.True(t, hasIngress, "github_app service missing ingress")
+		assert.Equal(t, `"INGRESS_TRAFFIC_ALL"`, getExprSource(mainFile, ingressAttr.Expr))
+
+		countAttr, hasCount := svcBlk.Body.Attributes["count"]
+		require.True(t, hasCount, "github_app service must be gated on var.github_app_enabled")
+		assert.Equal(t, "var.github_app_enabled ? 1 : 0", getExprSource(mainFile, countAttr.Expr))
+
+		var containerBlk *hclsyntax.Block
+		for _, tBlk := range svcBlk.Body.Blocks {
+			if tBlk.Type == "template" {
+				for _, cBlk := range tBlk.Body.Blocks {
+					if cBlk.Type == "containers" {
+						containerBlk = cBlk
+						break
+					}
+				}
+			}
+		}
+		require.NotNil(t, containerBlk, "github_app service missing template.containers")
+
+		envValues := make(map[string]string)
+		secretEnvRefs := make(map[string]bool)
+		for _, sub := range containerBlk.Body.Blocks {
+			if sub.Type == "ports" {
+				portAttr, hasPort := sub.Body.Attributes["container_port"]
+				require.True(t, hasPort)
+				assert.Equal(t, "8086", getExprSource(mainFile, portAttr.Expr))
+			}
+			if sub.Type == "env" {
+				nameAttr, hasName := sub.Body.Attributes["name"]
+				require.True(t, hasName)
+				envName := strings.Trim(getExprSource(mainFile, nameAttr.Expr), `"`)
+				if valAttr, hasVal := sub.Body.Attributes["value"]; hasVal {
+					envValues[envName] = getExprSource(mainFile, valAttr.Expr)
+				}
+				for _, vs := range sub.Body.Blocks {
+					if vs.Type == "value_source" {
+						for _, skr := range vs.Body.Blocks {
+							if skr.Type == "secret_key_ref" {
+								secretEnvRefs[envName] = true
+							}
+						}
+					}
+				}
+			}
+		}
+
+		assert.True(t, secretEnvRefs["GITHUB_WEBHOOK_SECRET"], "GITHUB_WEBHOOK_SECRET must use secret_key_ref")
+		assert.True(t, secretEnvRefs["GITHUB_APP_PRIVATE_KEY"], "GITHUB_APP_PRIVATE_KEY must use secret_key_ref")
+		assert.Equal(t, "var.github_app_telemetry_identity_salt", envValues["TELEMETRY_MASTER_SALT"])
+		assert.Equal(t, "var.github_app_telemetry_topic", envValues["TELEMETRY_TOPIC"])
+		assert.Contains(t, envValues["GITHUB_APP_HEALTH_PUSH_SA"], "google_service_account.github_app_health_push_invoker[0].email")
+		assert.Contains(t, envValues["GITHUB_APP_TRUSTED_IAP_PROXIES"], "google_service_account.console_runtime[0].email")
+		assert.Contains(t, envValues["GITHUB_APP_ALLOWED_PRINCIPALS"], "var.github_app_allowed_principals")
+		assert.Equal(t, "google_cloud_run_v2_service.hub.uri", envValues["HUB_URL"])
+		assert.NotEmpty(t, envValues["HUB_OIDC_AUDIENCE"])
+		assert.NotEmpty(t, envValues["OIDC_AUDIENCE"])
+		assert.Equal(t, "var.firestore_project_id", envValues["FIRESTORE_PROJECT_ID"])
+		assert.Equal(t, "var.environment", envValues["ENVIRONMENT"])
+
+		// Verify Firestore datastore.user & TTL field.
+		dsBlk := resources["google_project_iam_member.github_app_datastore_user"]
+		assert.Equal(t, `"roles/datastore.user"`, getExprSource(mainFile, dsBlk.Body.Attributes["role"].Expr))
+
+		ttlBlk := resources["google_firestore_field.github_app_watches_ttl"]
+		assert.Equal(t, `"github_app_pr_watches"`, getExprSource(mainFile, ttlBlk.Body.Attributes["collection"].Expr))
+		assert.Equal(t, `"expires_at"`, getExprSource(mainFile, ttlBlk.Body.Attributes["field"].Expr))
+		assert.Contains(t, getExprSource(mainFile, ttlBlk.Body.Attributes["depends_on"].Expr), "google_firestore_database.database")
+
+		// Verify Pub/Sub publisher on var.github_app_telemetry_topic.
+		pubBlk := resources["google_pubsub_topic_iam_member.github_app_telemetry_publisher"]
+		assert.Equal(t, `"roles/pubsub.publisher"`, getExprSource(mainFile, pubBlk.Body.Attributes["role"].Expr))
+		assert.Equal(t, "var.github_app_telemetry_topic", getExprSource(mainFile, pubBlk.Body.Attributes["topic"].Expr))
+
+		// Verify health events push subscription wiring.
+		pushBlk := resources["google_pubsub_subscription.github_app_health_events_push"]
+		assert.Equal(t, "var.github_app_enabled && var.enable_health_mesh ? 1 : 0", getExprSource(mainFile, pushBlk.Body.Attributes["count"].Expr))
+		assert.Equal(t, "google_pubsub_topic.health_events[0].name", getExprSource(mainFile, pushBlk.Body.Attributes["topic"].Expr))
+		var pushCfgBlk *hclsyntax.Block
+		for _, sub := range pushBlk.Body.Blocks {
+			if sub.Type == "push_config" {
+				pushCfgBlk = sub
+			}
+		}
+		require.NotNil(t, pushCfgBlk, "github_app_health_events_push missing push_config")
+		assert.Equal(t, `"${google_cloud_run_v2_service.github_app[0].uri}/webhooks/hub-health"`, getExprSource(mainFile, pushCfgBlk.Body.Attributes["push_endpoint"].Expr))
+
+		// Verify Console env wiring for GITHUB_APP_URL & GITHUB_APP_OIDC_AUDIENCE.
+		consoleSvc := resources["google_cloud_run_v2_service.console"]
+		require.NotNil(t, consoleSvc)
+		consoleEnv := make(map[string]string)
+		for _, tBlk := range consoleSvc.Body.Blocks {
+			if tBlk.Type == "template" {
+				for _, cBlk := range tBlk.Body.Blocks {
+					if cBlk.Type == "containers" {
+						for _, envBlk := range cBlk.Body.Blocks {
+							if envBlk.Type == "env" {
+								n := strings.Trim(getExprSource(mainFile, envBlk.Body.Attributes["name"].Expr), `"`)
+								if v, ok := envBlk.Body.Attributes["value"]; ok {
+									consoleEnv[n] = getExprSource(mainFile, v.Expr)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		assert.Contains(t, consoleEnv["GITHUB_APP_URL"], "google_cloud_run_v2_service.github_app[0].uri")
+		assert.Contains(t, consoleEnv["GITHUB_APP_OIDC_AUDIENCE"], "var.github_app_enabled")
 	})
 }

@@ -88,6 +88,21 @@ output "console_service_account_email" {
   value       = var.console_enabled ? google_service_account.console_runtime[0].email : null
 }
 
+output "github_app_service_url" {
+  description = "The URI of the Supercargo GitHub App companion Cloud Run service"
+  value       = var.github_app_enabled ? google_cloud_run_v2_service.github_app[0].uri : null
+}
+
+output "github_app_service_name" {
+  description = "The name of the Supercargo GitHub App companion Cloud Run service"
+  value       = var.github_app_enabled ? google_cloud_run_v2_service.github_app[0].name : null
+}
+
+output "github_app_service_account_email" {
+  description = "The service account email of the Supercargo GitHub App companion service"
+  value       = var.github_app_enabled ? google_service_account.github_app_runtime[0].email : null
+}
+
 output "health_events_topic_name" {
   description = "The Pub/Sub topic name for asset health transition events"
   value       = var.enable_health_mesh ? google_pubsub_topic.health_events[0].name : null
