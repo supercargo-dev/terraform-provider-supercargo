@@ -159,3 +159,13 @@ output "pam_console_urls" {
   }
 }
 
+output "bento_service_urls" {
+  description = "Map of Bento input port names to their Cloud Run v2 service HTTPS URLs"
+  value       = { for k, m in module.bento_ingress : k => m.service_url }
+}
+
+output "bento_dlq_topics" {
+  description = "Map of Bento input port names to their Dead Letter Queue Pub/Sub topic IDs"
+  value       = { for k, m in module.bento_ingress : k => m.dlq_topic_id }
+}
+

@@ -426,6 +426,27 @@ variable "conditional_consumer_grants" {
   }
 }
 
+variable "environment" {
+  description = "Deployment environment label (e.g. dev, staging, prod) forwarded to Bento ingress monitoring."
+  type        = string
+  default     = "dev"
+}
 
+variable "bento_image" {
+  description = "Container image URI for Bento ingress Cloud Run services."
+  type        = string
+  default     = "ghcr.io/supercargo-dev/supercargo-bento:latest"
+}
 
+variable "bento_deletion_protection" {
+  description = "Whether to enable Cloud Run deletion protection on Bento ingress services."
+  type        = bool
+  default     = false
+}
+
+variable "bento_hmac_reject_burst_threshold" {
+  description = "Threshold of HTTP 401 HMAC rejections per 60s alignment period triggering Bento webhook burst alerts."
+  type        = number
+  default     = 50
+}
 

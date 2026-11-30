@@ -55,6 +55,9 @@ module "data_product" {
 | `authorized_consumers` | `list(string)` | `[]` | no | List of IAM principals (users, groups, service accounts) granted roles/bigquery.dataViewer strictly on the public dataset. |
 | `authorized_invoker_service_accounts` | `list(string)` | `[]` | no | List of service account emails authorized to invoke the gateway service |
 | `authorized_invokers` | `list(string)` | `[]` | no | List of IAM members authorized to invoke the gateway |
+| `bento_deletion_protection` | `bool` | `false` | no | Whether to enable Cloud Run deletion protection on Bento ingress services. |
+| `bento_hmac_reject_burst_threshold` | `number` | `50` | no | Threshold of HTTP 401 HMAC rejections per 60s alignment period triggering Bento webhook burst alerts. |
+| `bento_image` | `string` | `"ghcr.io/supercargo-dev/supercargo-bento:latest"` | no | Container image URI for Bento ingress Cloud Run services. |
 | `bigquery_dataset_id` | `string` | `""` | no | The BigQuery dataset ID where the table should be created |
 | `bigquery_deletion_protection` | `bool` | `true` | no | Whether to enable deletion protection on BigQuery tables |
 | `conditional_consumer_grants` | `map(object({ members = list(string) expiration = string role = optional(string, "roles/bigquery.dataViewer") }))` | `{}` | no | Map of time-bounded conditional IAM grants applied to compiled public BigQuery output views with request.time < timestamp(expiration). |
@@ -80,6 +83,7 @@ module "data_product" {
 | `enable_monitoring_dashboard` | `bool` | `true` | no | Whether to provision the turnkey Cloud Monitoring Dashboard for this data product |
 | `enable_pam_entitlements` | `bool` | `true` | no | Whether to provision GCP Privileged Access Manager (PAM) JIT entitlements for sensitive, reidentified, or role-restricted output ports. |
 | `enable_reidentified_kms_pam` | `bool` | `false` | no | Whether to include roles/cloudkms.cryptoKeyDecrypter on var.master_key_uri inside PAM JIT entitlements for reidentified ports (opt-in for direct-decrypt BigQuery/CMEK deployments). |
+| `environment` | `string` | `"dev"` | no | Deployment environment label (e.g. dev, staging, prod) forwarded to Bento ingress monitoring. |
 | `force_deploy_trigger` | `string` | `"static"` | no | A value that, when changed, triggers a new Cloud Run revision (e.g. git SHA or image digest). Use 'latest' or a fixed value for idempotency. |
 | `gateway_audience` | `string` | `""` | no | - |
 | `hub_address` | `string` | *required* | no | The address of the Hub service |
@@ -115,6 +119,8 @@ module "data_product" {
 | Output | Sensitive | Description |
 | :--- | :--- | :--- |
 | `authorized_view_table_ids` | no | Map of output view names to their BigQuery table IDs |
+| `bento_dlq_topics` | no | Map of Bento input port names to their Dead Letter Queue Pub/Sub topic IDs |
+| `bento_service_urls` | no | Map of Bento input port names to their Cloud Run v2 service HTTPS URLs |
 | `bigquery_table_ids` | no | A map of contract names to BigQuery table IDs |
 | `clean_topic_id` | no | The ID of the Clean topic |
 | `contracts` | no | Map of auto-discovered or explicitly provided contracts |

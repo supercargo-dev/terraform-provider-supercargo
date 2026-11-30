@@ -1,0 +1,213 @@
+locals {
+  product_slug_clean = trimsuffix(replace(replace(lower(var.product_slug), "_", "-"), "/[^a-z0-9-]/", "-"), "-")
+  port_slug          = trimsuffix(replace(replace(lower(var.port_name), "_", "-"), "/[^a-z0-9-]/", "-"), "-")
+  name_suffix_part   = var.name_suffix != "" ? "-${trimsuffix(replace(replace(lower(var.name_suffix), "_", "-"), "/[^a-z0-9-]/", "-"), "-")}" : ""
+
+  # Service name follows sc-bento-<slug>-<port> for Hub MonitoringEventConsumer fallback attribution
+  raw_service_name = "sc-bento-${local.product_slug_clean}-${local.port_slug}${local.name_suffix_part}"
+  service_name     = trimsuffix(substr(local.raw_service_name, 0, 63), "-")
+
+  # Plan-time deterministic SA identity with 30-char MD5 truncation
+  candidate_sa          = var.service_account_id != "" ? var.service_account_id : "bento-${local.product_slug_clean}-${local.port_slug}${local.name_suffix_part}"
+  service_account_id    = length(local.candidate_sa) <= 30 ? local.candidate_sa : "${substr(regexreplace(substr(local.candidate_sa, 0, 23), "-+$", ""), 0, 23)}-${substr(md5(local.candidate_sa), 0, 6)}"
+  service_account_email = "${local.service_account_id}@${var.project_id}.iam.gserviceaccount.com"
+
+  # Port-scoped Secret Manager secret name for /etc/bento/config.yaml
+  raw_config_secret_name   = "sc-bento-cfg-${local.product_slug_clean}-${local.port_slug}${local.name_suffix_part}"
+  bento_config_secret_name = trimsuffix(substr(local.raw_config_secret_name, 0, 255), "-")
+
+  # Source kind classification
+  is_webhook      = startswith(var.source_uri, "bento://webhook")
+  is_kafka        = startswith(var.source_uri, "bento://kafka")
+  is_pubsub       = startswith(var.source_uri, "bento://pubsub")
+  ingress_traffic = var.ingress_traffic != "" ? var.ingress_traffic : (local.is_webhook ? "INGRESS_TRAFFIC_ALL" : "INGRESS_TRAFFIC_INTERNAL_ONLY")
+
+  # Conditional webhook HMAC secret parsing (<secret> or projects/<p>/secrets/<s>[/versions/<ver>])
+  has_credentials_secret     = trimspace(var.credentials_secret) != ""
+  credentials_secret_parts   = split("/versions/", trimspace(var.credentials_secret))
+  credentials_secret_base    = local.credentials_secret_parts[0]
+  credentials_secret_version = length(local.credentials_secret_parts) > 1 && trimspace(local.credentials_secret_parts[1]) != "" ? local.credentials_secret_parts[1] : "latest"
+  credentials_secret_iam_id  = local.credentials_secret_base
+
+  # Plan-time deterministic Pub/Sub base topic/subscription names
+  clean_topic_name         = var.clean_topic_name != "" ? element(split("/", var.clean_topic_name), length(split("/", var.clean_topic_name)) - 1) : trimsuffix(substr("bento-clean-${local.product_slug_clean}-${local.port_slug}${local.name_suffix_part}", 0, 255), "-")
+  dlq_topic_name           = var.dlq_topic_name != "" ? element(split("/", var.dlq_topic_name), length(split("/", var.dlq_topic_name)) - 1) : trimsuffix(substr("bento-dlq-${local.product_slug_clean}-${local.port_slug}${local.name_suffix_part}", 0, 255), "-")
+  pubsub_subscription_name = var.pubsub_subscription != "" ? element(split("/", var.pubsub_subscription), length(split("/", var.pubsub_subscription)) - 1) : ""
+
+  # Omit empty optional env vars so Bento config defaults and endpoint validators are not shadowed
+  optional_env_vars = {
+    for k, v in {
+      HUB_ENDPOINT          = trimspace(var.hub_endpoint)
+      VAULT_ENDPOINT        = trimspace(var.vault_endpoint)
+      DLQ_REPORT_ENDPOINT   = trimspace(var.dlq_report_endpoint)
+      VENDOR_DRIFT_ENDPOINT = trimspace(var.vendor_drift_endpoint)
+      KAFKA_BROKERS         = trimspace(var.kafka_brokers)
+      KAFKA_TOPIC           = trimspace(var.kafka_topic)
+      KAFKA_CONSUMER_GROUP  = trimspace(var.kafka_consumer_group)
+      PUBSUB_SUBSCRIPTION   = trimspace(local.pubsub_subscription_name)
+    } : k => v if v != ""
+  }
+}
+
+resource "google_secret_manager_secret" "bento_config" {
+  project   = var.project_id
+  secret_id = local.bento_config_secret_name
+
+  replication {
+    auto {}
+  }
+}
+
+resource "google_secret_manager_secret_version" "bento_config" {
+  count       = var.bento_config_yaml != "" ? 1 : 0
+  secret      = google_secret_manager_secret.bento_config.id
+  secret_data = var.bento_config_yaml
+}
+
+resource "google_pubsub_topic" "clean" {
+  count   = var.clean_topic_name == "" ? 1 : 0
+  project = var.project_id
+  name    = local.clean_topic_name
+}
+
+resource "google_pubsub_topic" "dlq" {
+  count   = var.dlq_topic_name == "" ? 1 : 0
+  project = var.project_id
+  name    = local.dlq_topic_name
+}
+
+resource "google_cloud_run_v2_service" "bento" {
+  name                = local.service_name
+  location            = var.region
+  project             = var.project_id
+  ingress             = local.ingress_traffic
+  deletion_protection = var.deletion_protection
+
+  scaling {
+    min_instance_count = 0
+    max_instance_count = var.max_instances
+  }
+
+  depends_on = [
+    google_service_account.bento,
+    google_secret_manager_secret_iam_member.bento_config_accessor,
+    google_secret_manager_secret_version.bento_config,
+    google_secret_manager_secret_iam_member.webhook_secret_accessor,
+    google_pubsub_topic_iam_member.bento_clean_publisher,
+    google_pubsub_topic_iam_member.bento_dlq_publisher,
+    google_project_iam_member.bento_logging,
+    google_project_iam_member.bento_monitoring,
+  ]
+
+  template {
+    service_account = local.service_account_email
+
+    scaling {
+      min_instance_count = 0
+      max_instance_count = var.max_instances
+    }
+
+    volumes {
+      name = "bento-config"
+      secret {
+        secret = google_secret_manager_secret.bento_config.secret_id
+        items {
+          path    = "config.yaml"
+          version = "latest"
+        }
+      }
+    }
+
+    containers {
+      image = var.image
+      args  = ["-c", "/etc/bento/config.yaml"]
+
+      ports {
+        container_port = 8080
+      }
+
+      resources {
+        cpu_idle = true
+        limits = {
+          cpu    = var.container_cpu
+          memory = var.container_memory
+        }
+      }
+
+      volume_mounts {
+        name       = "bento-config"
+        mount_path = "/etc/bento"
+      }
+
+      env {
+        name  = "GCP_PROJECT_ID"
+        value = var.project_id
+      }
+
+      env {
+        name  = "CLEAN_TOPIC"
+        value = local.clean_topic_name
+      }
+
+      env {
+        name  = "DLQ_TOPIC"
+        value = local.dlq_topic_name
+      }
+
+      dynamic "env" {
+        for_each = local.optional_env_vars
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+
+      dynamic "env" {
+        for_each = local.has_credentials_secret ? [1] : []
+        content {
+          name = "BENTO_WEBHOOK_SECRET"
+          value_source {
+            secret_key_ref {
+              secret  = local.credentials_secret_base
+              version = local.credentials_secret_version
+            }
+          }
+        }
+      }
+
+      startup_probe {
+        http_get {
+          path = "/healthz"
+          port = 8080
+        }
+        initial_delay_seconds = 0
+        period_seconds        = 5
+        timeout_seconds       = 2
+        failure_threshold     = 12
+      }
+
+      liveness_probe {
+        http_get {
+          path = "/healthz"
+          port = 8080
+        }
+        period_seconds    = 10
+        timeout_seconds   = 2
+        failure_threshold = 3
+      }
+    }
+  }
+
+  traffic {
+    type    = "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
+    percent = 100
+  }
+
+  lifecycle {
+    ignore_changes = [
+      template[0].containers[0].image,
+      client,
+      client_version,
+    ]
+  }
+}

@@ -18,7 +18,8 @@
 - `global_telemetry_share/`: Provisions customer-side BigQuery sharing dataset, IAM reader grants, and Authorized View access for federated platform telemetry.
 - `analytics_github_sync/`: Provisions Cloud Run v2 Job and Cloud Scheduler trigger for autonomous topic-based GitHub ingestion into BigQuery.
 - `docs_portal/`: Provisions Cloud Run v2 documentation portal fronted by GCLB with Identity-Aware Proxy (IAP) and HTTP-to-HTTPS redirect.
-- `data_product/`: Provisions an end-to-end Data Product with declarative Pub/Sub streaming and DLT batch ingestion.
+- `data_product/`: Provisions an end-to-end Data Product with declarative Pub/Sub streaming, Bento webhook/event ingress, and DLT batch ingestion.
+- `bento_ingress/`: Provisions scale-to-zero Cloud Run v2 Bento ingress services with `/etc/bento` Secret Manager mounting, least-privilege IAM, Clean/DLQ Pub/Sub topics, and GCP-label-safe monitoring alerts.
 - `analytics_runner/`: Provisions Cloud Run v2 Job and Cloud Scheduler trigger for autonomous transformation pipelines (dbt, SQLMesh) in BigQuery.
 
 ## BC-7 Breaking Change & Migration Guide
