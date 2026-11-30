@@ -33,6 +33,20 @@ locals {
   clean_topic_name         = var.clean_topic_name != "" ? element(split("/", var.clean_topic_name), length(split("/", var.clean_topic_name)) - 1) : trimsuffix(substr("bento-clean-${local.product_slug_clean}-${local.port_slug}${local.name_suffix_part}", 0, 255), "-")
   dlq_topic_name           = var.dlq_topic_name != "" ? element(split("/", var.dlq_topic_name), length(split("/", var.dlq_topic_name)) - 1) : trimsuffix(substr("bento-dlq-${local.product_slug_clean}-${local.port_slug}${local.name_suffix_part}", 0, 255), "-")
   pubsub_subscription_name = var.pubsub_subscription != "" ? element(split("/", var.pubsub_subscription), length(split("/", var.pubsub_subscription)) - 1) : ""
+
+  # Omit empty optional env vars so Bento config defaults and endpoint validators are not shadowed
+  optional_env_vars = {
+    for k, v in {
+      HUB_ENDPOINT          = trimspace(var.hub_endpoint)
+      VAULT_ENDPOINT        = trimspace(var.vault_endpoint)
+      DLQ_REPORT_ENDPOINT   = trimspace(var.dlq_report_endpoint)
+      VENDOR_DRIFT_ENDPOINT = trimspace(var.vendor_drift_endpoint)
+      KAFKA_BROKERS         = trimspace(var.kafka_brokers)
+      KAFKA_TOPIC           = trimspace(var.kafka_topic)
+      KAFKA_CONSUMER_GROUP  = trimspace(var.kafka_consumer_group)
+      PUBSUB_SUBSCRIPTION   = trimspace(local.pubsub_subscription_name)
+    } : k => v if v != ""
+  }
 }
 
 resource "google_secret_manager_secret" "bento_config" {
@@ -131,16 +145,6 @@ resource "google_cloud_run_v2_service" "bento" {
       }
 
       env {
-        name  = "HUB_ENDPOINT"
-        value = var.hub_endpoint
-      }
-
-      env {
-        name  = "VAULT_ENDPOINT"
-        value = var.vault_endpoint
-      }
-
-      env {
         name  = "CLEAN_TOPIC"
         value = local.clean_topic_name
       }
@@ -150,34 +154,12 @@ resource "google_cloud_run_v2_service" "bento" {
         value = local.dlq_topic_name
       }
 
-      env {
-        name  = "DLQ_REPORT_ENDPOINT"
-        value = var.dlq_report_endpoint
-      }
-
-      env {
-        name  = "VENDOR_DRIFT_ENDPOINT"
-        value = var.vendor_drift_endpoint
-      }
-
-      env {
-        name  = "KAFKA_BROKERS"
-        value = var.kafka_brokers
-      }
-
-      env {
-        name  = "KAFKA_TOPIC"
-        value = var.kafka_topic
-      }
-
-      env {
-        name  = "KAFKA_CONSUMER_GROUP"
-        value = var.kafka_consumer_group
-      }
-
-      env {
-        name  = "PUBSUB_SUBSCRIPTION"
-        value = local.pubsub_subscription_name
+      dynamic "env" {
+        for_each = local.optional_env_vars
+        content {
+          name  = env.key
+          value = env.value
+        }
       }
 
       dynamic "env" {

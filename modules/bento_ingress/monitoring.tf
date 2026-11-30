@@ -11,13 +11,20 @@ locals {
     port_name    = local.label_port_name
     environment  = local.label_environment
   }
+
+  sla_tier_labels = {
+    TIER_1 = "Tier 1"
+    TIER_2 = "Tier 2"
+    TIER_3 = "Tier 3"
+  }
+  sla_tier_label = lookup(local.sla_tier_labels, var.sla_tier, replace(var.sla_tier, "_", " "))
 }
 
 # 1. DLQ Spike Alert (incident_category = "schema")
 resource "google_monitoring_alert_policy" "bento_dlq_spike" {
   count        = var.enable_monitoring && var.enable_infrastructure_alerts ? 1 : 0
   project      = var.project_id
-  display_name = "[Tier 1] [SCHEMA] Bento DLQ Spike (${var.product_slug} - ${var.port_name})${local.name_suffix_display}"
+  display_name = "[${local.sla_tier_label}] [SCHEMA] Bento DLQ Spike (${var.product_slug} - ${var.port_name})${local.name_suffix_display}"
   combiner     = "OR"
   depends_on = [
     google_cloud_run_v2_service.bento,
@@ -68,7 +75,7 @@ resource "google_monitoring_alert_policy" "bento_dlq_spike" {
 resource "google_monitoring_alert_policy" "bento_5xx_errors" {
   count        = var.enable_monitoring && var.enable_infrastructure_alerts ? 1 : 0
   project      = var.project_id
-  display_name = "[Tier 1] [INFRA] Bento Cloud Run 5xx Errors (${var.product_slug} - ${var.port_name})${local.name_suffix_display}"
+  display_name = "[${local.sla_tier_label}] [INFRA] Bento Cloud Run 5xx Errors (${var.product_slug} - ${var.port_name})${local.name_suffix_display}"
   combiner     = "OR"
   depends_on   = [google_cloud_run_v2_service.bento]
 
@@ -116,7 +123,7 @@ resource "google_monitoring_alert_policy" "bento_5xx_errors" {
 resource "google_monitoring_alert_policy" "bento_hmac_reject_burst" {
   count        = var.enable_monitoring && var.enable_infrastructure_alerts && local.is_webhook ? 1 : 0
   project      = var.project_id
-  display_name = "[Tier 1] [INFRA] Bento Webhook 401 HMAC Reject Burst (${var.product_slug} - ${var.port_name})${local.name_suffix_display}"
+  display_name = "[${local.sla_tier_label}] [INFRA] Bento Webhook 401 HMAC Reject Burst (${var.product_slug} - ${var.port_name})${local.name_suffix_display}"
   combiner     = "OR"
   depends_on   = [google_cloud_run_v2_service.bento]
 

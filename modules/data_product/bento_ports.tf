@@ -15,22 +15,36 @@ locals {
     if can(port.source) && startswith(port.source, "bento://")
   }
 
-  bento_lock_dir = var.lock_dir != "" ? var.lock_dir : "${dirname(var.manifest_file)}/.supercargo/lock"
+  bento_lock_dir         = var.lock_dir != "" ? trimsuffix(var.lock_dir, "/") : "${dirname(var.manifest_file)}/.supercargo/lock"
+  bento_slugged_lock_dir = "${local.bento_lock_dir}/${local.product_id}"
+  bento_data_lock_dir    = trimsuffix(try(data.supercargo_data_product.this.lock_dir, ""), "/")
 }
 
 module "bento_ingress" {
   source   = "../bento_ingress"
   for_each = local.bento_input_ports
 
-  project_id                   = var.project_id
-  region                       = var.region
-  product_slug                 = local.product_id
-  port_name                    = each.key
-  environment                  = var.environment
-  name_suffix                  = var.name_suffix
-  source_uri                   = each.value.source
-  image                        = var.bento_image
-  bento_config_yaml            = fileexists("${local.bento_lock_dir}/bento/${each.key}.bento.yaml") ? file("${local.bento_lock_dir}/bento/${each.key}.bento.yaml") : try(each.value.bento_config_yaml, "")
+  project_id   = var.project_id
+  region       = var.region
+  product_slug = local.product_id
+  port_name    = each.key
+  environment  = var.environment
+  name_suffix  = var.name_suffix
+  source_uri   = each.value.source
+  image        = var.bento_image
+  bento_config_yaml = (
+    fileexists("${local.bento_slugged_lock_dir}/bento/${each.key}.bento.yaml")
+    ? file("${local.bento_slugged_lock_dir}/bento/${each.key}.bento.yaml")
+    : (
+      fileexists("${local.bento_lock_dir}/bento/${each.key}.bento.yaml")
+      ? file("${local.bento_lock_dir}/bento/${each.key}.bento.yaml")
+      : (
+        local.bento_data_lock_dir != "" && fileexists("${local.bento_data_lock_dir}/bento/${each.key}.bento.yaml")
+        ? file("${local.bento_data_lock_dir}/bento/${each.key}.bento.yaml")
+        : try(each.value.bento_config_yaml, "")
+      )
+    )
+  )
   credentials_secret           = try(each.value.credentials_secret, "")
   hub_endpoint                 = var.hub_address
   vault_endpoint               = var.kms_address

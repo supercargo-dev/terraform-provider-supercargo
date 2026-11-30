@@ -136,7 +136,7 @@ func TestModules_BentoIngress_CloudRunAndSecretMount(t *testing.T) {
 
 		var resBlock, mountBlock *hclsyntax.Block
 		staticEnvs := make(map[string]string)
-		var hasWebhookSecretDynamic bool
+		var hasWebhookSecretDynamic, hasOptionalEnvDynamic bool
 		for _, sub := range containerBlock.Body.Blocks {
 			switch sub.Type {
 			case "resources":
@@ -153,13 +153,29 @@ func TestModules_BentoIngress_CloudRunAndSecretMount(t *testing.T) {
 			case "dynamic":
 				if len(sub.Labels) == 1 && sub.Labels[0] == "env" {
 					src := getExprSource(file, sub.Body.Attributes["for_each"].Expr)
-					assert.Contains(t, src, "local.has_credentials_secret")
-					for _, contentBlk := range sub.Body.Blocks {
-						if contentBlk.Type == "content" {
-							if nAttr, ok := contentBlk.Body.Attributes["name"]; ok && getExprSource(file, nAttr.Expr) == `"BENTO_WEBHOOK_SECRET"` {
-								hasWebhookSecretDynamic = true
+					switch {
+					case strings.Contains(src, "local.has_credentials_secret"):
+						for _, contentBlk := range sub.Body.Blocks {
+							if contentBlk.Type == "content" {
+								if nAttr, ok := contentBlk.Body.Attributes["name"]; ok && getExprSource(file, nAttr.Expr) == `"BENTO_WEBHOOK_SECRET"` {
+									hasWebhookSecretDynamic = true
+								}
 							}
 						}
+					case strings.Contains(src, "local.optional_env_vars"):
+						for _, contentBlk := range sub.Body.Blocks {
+							if contentBlk.Type == "content" {
+								nAttr, hasName := contentBlk.Body.Attributes["name"]
+								vAttr, hasVal := contentBlk.Body.Attributes["value"]
+								if hasName && hasVal &&
+									getExprSource(file, nAttr.Expr) == "env.key" &&
+									getExprSource(file, vAttr.Expr) == "env.value" {
+									hasOptionalEnvDynamic = true
+								}
+							}
+						}
+					default:
+						t.Errorf("unexpected dynamic env for_each expression: %s", src)
 					}
 				}
 			}
@@ -170,13 +186,20 @@ func TestModules_BentoIngress_CloudRunAndSecretMount(t *testing.T) {
 		require.NotNil(t, mountBlock, "container must define volume_mounts block")
 		assert.Equal(t, `"/etc/bento"`, getExprSource(file, mountBlock.Body.Attributes["mount_path"].Expr))
 		assert.True(t, hasWebhookSecretDynamic, "container must inject BENTO_WEBHOOK_SECRET via dynamic env block gated on local.has_credentials_secret")
+		assert.True(t, hasOptionalEnvDynamic, "container must inject optional env vars via dynamic env block iterating local.optional_env_vars")
 
-		requiredEnvVars := []string{
+		requiredStaticEnvVars := []string{
 			"GCP_PROJECT_ID",
-			"HUB_ENDPOINT",
-			"VAULT_ENDPOINT",
 			"CLEAN_TOPIC",
 			"DLQ_TOPIC",
+		}
+		for _, envKey := range requiredStaticEnvVars {
+			assert.Contains(t, staticEnvs, envKey, "container missing required static env var %s", envKey)
+		}
+
+		optionalEnvVars := []string{
+			"HUB_ENDPOINT",
+			"VAULT_ENDPOINT",
 			"DLQ_REPORT_ENDPOINT",
 			"VENDOR_DRIFT_ENDPOINT",
 			"KAFKA_BROKERS",
@@ -184,8 +207,12 @@ func TestModules_BentoIngress_CloudRunAndSecretMount(t *testing.T) {
 			"KAFKA_CONSUMER_GROUP",
 			"PUBSUB_SUBSCRIPTION",
 		}
-		for _, envKey := range requiredEnvVars {
-			assert.Contains(t, staticEnvs, envKey, "container missing unified env var %s", envKey)
+		optionalEnvLocalSrc := localsAttrs["optional_env_vars"]
+		require.NotEmpty(t, optionalEnvLocalSrc, "locals must define optional_env_vars map filtered to non-empty values")
+		assert.Contains(t, optionalEnvLocalSrc, `!= ""`)
+		for _, envKey := range optionalEnvVars {
+			assert.NotContains(t, staticEnvs, envKey, "optional env var %s must use dynamic env rather than unconditional static env", envKey)
+			assert.Contains(t, optionalEnvLocalSrc, envKey, "local.optional_env_vars missing %s", envKey)
 		}
 
 		// Plan-time deterministic SA formula & secret /versions/ parsing in locals
@@ -307,6 +334,10 @@ func TestModules_BentoIngress_GCPLabelSafeMonitoring(t *testing.T) {
 	assert.Contains(t, localsMap["label_port_name"], "lower(var.port_name)")
 	assert.Contains(t, localsMap["label_environment"], "lower(var.environment)")
 	assert.NotContains(t, localsMap["base_user_labels"], "asset_urn")
+	assert.Contains(t, localsMap["sla_tier_labels"], `TIER_1`)
+	assert.Contains(t, localsMap["sla_tier_labels"], `TIER_2`)
+	assert.Contains(t, localsMap["sla_tier_labels"], `TIER_3`)
+	assert.Contains(t, localsMap["sla_tier_label"], `var.sla_tier`)
 
 	expectedAlerts := map[string]string{
 		"bento_dlq_spike":         `"schema"`,
@@ -317,6 +348,10 @@ func TestModules_BentoIngress_GCPLabelSafeMonitoring(t *testing.T) {
 		alert, ok := alerts[name]
 		require.True(t, ok, "monitoring.tf missing google_monitoring_alert_policy.%s", name)
 		assert.Equal(t, "var.alert_notification_channels", getExprSource(monFile, alert.Body.Attributes["notification_channels"].Expr))
+
+		displaySrc := getExprSource(monFile, alert.Body.Attributes["display_name"].Expr)
+		assert.Contains(t, displaySrc, "[${local.sla_tier_label}]", "%s display_name must interpolate local.sla_tier_label instead of hardcoded [Tier 1]", name)
+		assert.NotContains(t, displaySrc, "[Tier 1]", "%s display_name must not hardcode [Tier 1]", name)
 
 		labelsAttr, hasLabels := alert.Body.Attributes["user_labels"]
 		require.True(t, hasLabels, "%s must define user_labels", name)
@@ -371,6 +406,10 @@ func TestModules_DataProduct_BentoIngress(t *testing.T) {
 	assert.Contains(t, localsMap["bento_candidate_ports"], "input_ports")
 	assert.Contains(t, localsMap["bento_candidate_ports"], "inputs")
 	assert.Contains(t, localsMap["bento_input_ports"], `startswith(port.source, "bento://")`)
+	assert.Contains(t, localsMap["bento_lock_dir"], "var.lock_dir")
+	assert.Contains(t, localsMap["bento_lock_dir"], `${dirname(var.manifest_file)}/.supercargo/lock`)
+	assert.Contains(t, localsMap["bento_slugged_lock_dir"], "local.bento_lock_dir")
+	assert.Contains(t, localsMap["bento_slugged_lock_dir"], "local.product_id")
 
 	require.NotNil(t, bentoMod, "bento_ports.tf must declare module bento_ingress")
 	assert.Equal(t, `"../bento_ingress"`, getExprSource(bentoFile, bentoMod.Body.Attributes["source"].Expr))
@@ -378,7 +417,29 @@ func TestModules_DataProduct_BentoIngress(t *testing.T) {
 	assert.Equal(t, "var.project_id", getExprSource(bentoFile, bentoMod.Body.Attributes["project_id"].Expr))
 	assert.Equal(t, "local.product_id", getExprSource(bentoFile, bentoMod.Body.Attributes["product_slug"].Expr))
 	assert.Equal(t, "var.alert_notification_channels", getExprSource(bentoFile, bentoMod.Body.Attributes["alert_notification_channels"].Expr))
-	assert.Contains(t, getExprSource(bentoFile, bentoMod.Body.Attributes["bento_config_yaml"].Expr), "local.bento_lock_dir")
+	assert.Equal(t, `"${var.hub_address}/v1/internal/vendor-drift-events"`, getExprSource(bentoFile, bentoMod.Body.Attributes["vendor_drift_endpoint"].Expr))
+
+	// Must-Fix #2: Verify bento_config_yaml checks slugged lock path FIRST before legacy .supercargo/lock/bento/...
+	unwrapParens := func(expr hclsyntax.Expression) hclsyntax.Expression {
+		for {
+			if p, ok := expr.(*hclsyntax.ParenthesesExpr); ok {
+				expr = p.Expression
+				continue
+			}
+			return expr
+		}
+	}
+	bentoCfgExpr := unwrapParens(bentoMod.Body.Attributes["bento_config_yaml"].Expr)
+	outerCond, ok := bentoCfgExpr.(*hclsyntax.ConditionalExpr)
+	require.True(t, ok, "bento_config_yaml must be a conditional expression checking slugged lock dir first")
+	assert.Contains(t, getExprSource(bentoFile, outerCond.Condition), `fileexists("${local.bento_slugged_lock_dir}/bento/${each.key}.bento.yaml")`)
+	assert.Contains(t, getExprSource(bentoFile, outerCond.TrueResult), `file("${local.bento_slugged_lock_dir}/bento/${each.key}.bento.yaml")`)
+
+	fallbackCond, ok := unwrapParens(outerCond.FalseResult).(*hclsyntax.ConditionalExpr)
+	require.True(t, ok, "bento_config_yaml false branch must fall back to legacy/explicit lock_dir check")
+	assert.Contains(t, getExprSource(bentoFile, fallbackCond.Condition), `fileexists("${local.bento_lock_dir}/bento/${each.key}.bento.yaml")`)
+	assert.Contains(t, getExprSource(bentoFile, fallbackCond.TrueResult), `file("${local.bento_lock_dir}/bento/${each.key}.bento.yaml")`)
+	assert.Contains(t, getExprSource(bentoFile, fallbackCond.FalseResult), `try(each.value.bento_config_yaml, "")`)
 
 	// Check variables in data_product/variables.tf
 	vars := make(map[string]*hclsyntax.Block)
