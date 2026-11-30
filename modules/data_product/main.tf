@@ -1,7 +1,7 @@
 locals {
   manifest_content     = yamldecode(file(var.manifest_file))
   product_id           = length(split(":", data.supercargo_data_product.this.urn)) > 1 ? element(split(":", data.supercargo_data_product.this.urn), length(split(":", data.supercargo_data_product.this.urn)) - 1) : data.supercargo_data_product.this.urn
-  manifest_input_ports = try(local.manifest_content.input_ports, null) != null ? local.manifest_content.input_ports : []
+  manifest_input_ports = try(local.manifest_content.input_ports, null) != null ? local.manifest_content.input_ports : (try(local.manifest_content.inputs, null) != null ? local.manifest_content.inputs : [])
 
   raw_var_contracts = [
     for k, v in var.contracts : {

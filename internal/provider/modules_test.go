@@ -31,6 +31,7 @@ func TestModules_CloudRunLifecycleDecoupling(t *testing.T) {
 		{moduleName: "gateway", resourceName: "gateway"},
 		{moduleName: "loader", resourceName: "loader"},
 		{moduleName: "metadata_shovel", resourceName: "shovel"},
+		{moduleName: "bento_ingress", resourceName: "bento"},
 	}
 
 	for _, tc := range cloudRunModules {
@@ -2803,6 +2804,7 @@ func TestModules_CloudRunProbes(t *testing.T) {
 		{moduleName: "gateway", resourceName: "gateway"},
 		{moduleName: "hub", resourceName: "hub"},
 		{moduleName: "vault", resourceName: "vault"},
+		{moduleName: "bento_ingress", resourceName: "bento"},
 	}
 
 	for _, tc := range testCases {

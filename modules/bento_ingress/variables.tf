@@ -1,0 +1,214 @@
+variable "project_id" {
+  description = "The GCP project ID where the Bento ingress service and supporting resources are deployed."
+  type        = string
+}
+
+variable "region" {
+  description = "The GCP region for the Cloud Run v2 Bento ingress service."
+  type        = string
+}
+
+variable "product_slug" {
+  description = "The GCP-label-safe Data Product slug."
+  type        = string
+}
+
+variable "port_name" {
+  description = "The input port name within the Data Product."
+  type        = string
+}
+
+variable "environment" {
+  description = "Deployment environment label (e.g. dev, staging, prod)."
+  type        = string
+  default     = "dev"
+}
+
+variable "name_suffix" {
+  description = "Optional deterministic suffix appended to resource names for environment or branch disambiguation."
+  type        = string
+  default     = ""
+}
+
+variable "source_uri" {
+  description = "Declarative Bento input URI (bento://webhook[/<provider>], bento://kafka, or bento://pubsub)."
+  type        = string
+  default     = "bento://webhook"
+
+  validation {
+    condition     = startswith(var.source_uri, "bento://")
+    error_message = "source_uri must begin with bento:// (e.g. bento://webhook/stripe, bento://kafka, or bento://pubsub)."
+  }
+}
+
+variable "image" {
+  description = "Container image URI for the Supercargo Bento runtime."
+  type        = string
+  default     = "ghcr.io/supercargo-dev/supercargo-bento:latest"
+}
+
+variable "bento_config_yaml" {
+  description = "Compiled Bento pipeline YAML mounted at /etc/bento/config.yaml via Secret Manager."
+  type        = string
+  default     = ""
+}
+
+variable "credentials_secret" {
+  description = "Optional GCP Secret Manager resource name (<secret> or projects/<project>/secrets/<secret>[/versions/<ver>]) injected as BENTO_WEBHOOK_SECRET."
+  type        = string
+  default     = ""
+}
+
+variable "service_account_id" {
+  description = "Optional custom service account ID (6-30 lowercase chars). If empty, deterministically derived with 30-char MD5 truncation."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.service_account_id == "" || (length(var.service_account_id) >= 6 && length(var.service_account_id) <= 30 && can(regex("^[a-z]([-a-z0-9]*[a-z0-9])$", var.service_account_id)))
+    error_message = "service_account_id must be 6-30 characters and match ^[a-z]([-a-z0-9]*[a-z0-9])$."
+  }
+}
+
+variable "max_instances" {
+  description = "Maximum number of Cloud Run instances for both service-level and template-level scaling."
+  type        = number
+  default     = 3
+}
+
+variable "container_cpu" {
+  description = "CPU limit for the Bento container."
+  type        = string
+  default     = "1"
+}
+
+variable "container_memory" {
+  description = "Memory limit for the Bento container."
+  type        = string
+  default     = "512Mi"
+}
+
+variable "deletion_protection" {
+  description = "Whether to enable Cloud Run deletion protection on the Bento service."
+  type        = bool
+  default     = false
+}
+
+variable "ingress_traffic" {
+  description = "Optional Cloud Run ingress override. Defaults to INGRESS_TRAFFIC_ALL for bento://webhook* and INGRESS_TRAFFIC_INTERNAL_ONLY otherwise."
+  type        = string
+  default     = ""
+}
+
+variable "allow_unauthenticated_webhook" {
+  description = "Whether to allow unauthenticated HTTP POSTs (roles/run.invoker for allUsers) on bento://webhook* services protected by raw-bytes HMAC verification when authorized_invokers is empty."
+  type        = bool
+  default     = true
+}
+
+variable "authorized_invokers" {
+  description = "Explicit IAM members granted roles/run.invoker on the Bento Cloud Run service."
+  type        = list(string)
+  default     = []
+}
+
+variable "hub_endpoint" {
+  description = "Hub gRPC/HTTP endpoint injected as HUB_ENDPOINT."
+  type        = string
+  default     = ""
+}
+
+variable "vault_endpoint" {
+  description = "Vault gRPC/HTTP endpoint injected as VAULT_ENDPOINT."
+  type        = string
+  default     = ""
+}
+
+variable "dlq_report_endpoint" {
+  description = "Hub DLQ report endpoint injected as DLQ_REPORT_ENDPOINT."
+  type        = string
+  default     = ""
+}
+
+variable "vendor_drift_endpoint" {
+  description = "Hub value-free vendor schema drift telemetry endpoint injected as VENDOR_DRIFT_ENDPOINT."
+  type        = string
+  default     = ""
+}
+
+variable "kafka_brokers" {
+  description = "Comma-separated Kafka bootstrap brokers injected as KAFKA_BROKERS."
+  type        = string
+  default     = ""
+}
+
+variable "kafka_topic" {
+  description = "Kafka topic name injected as KAFKA_TOPIC."
+  type        = string
+  default     = ""
+}
+
+variable "kafka_consumer_group" {
+  description = "Kafka consumer group injected as KAFKA_CONSUMER_GROUP."
+  type        = string
+  default     = ""
+}
+
+variable "pubsub_subscription" {
+  description = "Pub/Sub subscription name or full ID injected as PUBSUB_SUBSCRIPTION for bento://pubsub ports."
+  type        = string
+  default     = ""
+}
+
+variable "clean_topic_name" {
+  description = "Optional existing Pub/Sub clean topic name/ID. When empty, a port-scoped clean topic is provisioned."
+  type        = string
+  default     = ""
+}
+
+variable "dlq_topic_name" {
+  description = "Optional existing Pub/Sub DLQ topic name/ID. When empty, a port-scoped DLQ topic is provisioned."
+  type        = string
+  default     = ""
+}
+
+variable "enable_monitoring" {
+  description = "Whether to provision Cloud Monitoring alert policies for this Bento ingress port."
+  type        = bool
+  default     = true
+}
+
+variable "enable_infrastructure_alerts" {
+  description = "Whether to enable Cloud Run 5xx, DLQ spike, and HMAC 401 reject burst alert policies."
+  type        = bool
+  default     = true
+}
+
+variable "alert_notification_channels" {
+  description = "List of Cloud Monitoring notification channel IDs attached to Bento alert policies."
+  type        = list(string)
+  default     = []
+}
+
+variable "dlq_spike_threshold" {
+  description = "Threshold of DLQ publish operations per 60s alignment period that triggers a DLQ spike alert."
+  type        = number
+  default     = 0
+}
+
+variable "hmac_reject_burst_threshold" {
+  description = "Threshold of HTTP 401 HMAC rejection responses per 60s alignment period that triggers an alert."
+  type        = number
+  default     = 50
+}
+
+variable "sla_tier" {
+  description = "SLA tier (TIER_1, TIER_2, TIER_3) aligned with Data Product monitoring."
+  type        = string
+  default     = "TIER_2"
+
+  validation {
+    condition     = contains(["TIER_1", "TIER_2", "TIER_3"], var.sla_tier)
+    error_message = "sla_tier must be one of: TIER_1, TIER_2, TIER_3."
+  }
+}
