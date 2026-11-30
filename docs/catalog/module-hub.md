@@ -88,7 +88,7 @@ module "hub" {
 | `github_app_max_instances` | `number` | `3` | no | The maximum number of instances for the GitHub App companion service |
 | `github_app_oidc_audience` | `string` | `""` | no | Custom OIDC audience for the GitHub App companion service (falls back to var.oidc_audience or service URI) |
 | `github_app_private_key_secret_id` | `string` | `""` | no | Optional existing Secret Manager secret ID holding the GitHub App RS256 private key PEM. When empty, the module creates a managed secret placeholder. |
-| `github_app_telemetry_identity_salt` | `string` | (sensitive) | yes | Identity salt for GitHub App telemetry pseudonymization (sensitive; must be provided explicitly in production with no deterministic fallback) |
+| `github_app_telemetry_identity_salt` | `string` | `""` (sensitive) | yes | Identity salt for GitHub App telemetry pseudonymization (sensitive; default `""`, required in production runtime with no deterministic fallback) |
 | `github_app_telemetry_topic` | `string` | `"supercargo-platform-telemetry"` | no | Pub/Sub topic ID for anonymized GitHub App Sentinel intervention telemetry |
 | `github_app_webhook_secret_id` | `string` | `""` | no | Optional existing Secret Manager secret ID holding the GitHub App webhook HMAC secret. When empty, the module creates a managed secret placeholder. |
 | `health_events_topic` | `string` | `"supercargo-health-events"` | no | Base Pub/Sub topic name for asset health transition events |

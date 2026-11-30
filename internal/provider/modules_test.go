@@ -8388,6 +8388,7 @@ func TestModules_HubGitHubAppCompanionService_AST(t *testing.T) {
 		assert.Contains(t, envValues["GITHUB_APP_HEALTH_PUSH_SA"], "google_service_account.github_app_health_push_invoker[0].email")
 		assert.Contains(t, envValues["GITHUB_APP_TRUSTED_IAP_PROXIES"], "google_service_account.console_runtime[0].email")
 		assert.Contains(t, envValues["GITHUB_APP_ALLOWED_PRINCIPALS"], "var.github_app_allowed_principals")
+		assert.NotContains(t, envValues["GITHUB_APP_ALLOWED_PRINCIPALS"], "console_runtime")
 		assert.Equal(t, "google_cloud_run_v2_service.hub.uri", envValues["HUB_URL"])
 		assert.NotEmpty(t, envValues["HUB_OIDC_AUDIENCE"])
 		assert.NotEmpty(t, envValues["OIDC_AUDIENCE"])

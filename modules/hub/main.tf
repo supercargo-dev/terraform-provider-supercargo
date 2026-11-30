@@ -2912,7 +2912,7 @@ resource "google_cloud_run_v2_service" "github_app" {
 
       env {
         name  = "GITHUB_APP_ALLOWED_PRINCIPALS"
-        value = join(",", compact(concat(var.github_app_allowed_principals, var.console_enabled ? [google_service_account.console_runtime[0].email] : [])))
+        value = join(",", compact(var.github_app_allowed_principals))
       }
 
       env {
