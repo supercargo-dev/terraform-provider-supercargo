@@ -26,7 +26,7 @@ func TestLoad_ProductSCYAML_And_GSheetDLT(t *testing.T) {
 		recordsDir := filepath.Join(dir, "records")
 		require.NoError(t, os.MkdirAll(recordsDir, 0755))
 
-		productYAML := `apiVersion: supercargo.io/v1
+		productYAML := `apiVersion: supercargo.dev/v1
 kind: DataProduct
 name: Finance Q4 Royalty Overrides
 slug: finance-q4-royalty-overrides
@@ -144,7 +144,7 @@ fields:
 		t.Parallel()
 		dir := t.TempDir()
 		manifestPath := filepath.Join(dir, "budget-overrides.product.sc.yaml")
-		productYAML := `apiVersion: supercargo.io/v1
+		productYAML := `apiVersion: supercargo.dev/v1
 kind: DataProduct
 slug: budget-overrides
 meta:
@@ -277,7 +277,7 @@ outputs:
 		contractsDir := filepath.Join(dir, "contracts")
 		require.NoError(t, os.MkdirAll(contractsDir, 0755))
 
-		productYAML := `apiVersion: supercargo.io/v1
+		productYAML := `apiVersion: supercargo.dev/v1
 kind: DataProduct
 slug: royalty-rates
 urn: urn:supercargo:hub:product:royalty-rates
@@ -334,7 +334,7 @@ schema:
 		recordsDir := filepath.Join(dir, "records")
 		require.NoError(t, os.MkdirAll(recordsDir, 0755))
 
-		productYAML := `apiVersion: supercargo.io/v1
+		productYAML := `apiVersion: supercargo.dev/v1
 kind: DataProduct
 slug: royalty-overrides
 inputs:
