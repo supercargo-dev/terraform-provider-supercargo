@@ -61,6 +61,10 @@ module "hub" {
 | `console_image_tag` | `string` | `""` | no | The image tag for the supercargo-console service (Git SHA). Optional for local infra updates. |
 | `console_max_instances` | `number` | `3` | no | The maximum number of instances for the Console companion service |
 | `console_telemetry_identity_salt` | `string` | `""` | no | Identity salt for console operational telemetry hashing (defaults to project/environment scoped salt when empty) |
+| `context_set_adopted_ids` | `map(string)` | `{}` | no | Map of Data Product URN/slug to pre-existing Dataplex Context Set ID or resource name (wired to CONTEXT_SET_ADOPTED_IDS as JSON) |
+| `context_set_iam_bindings` | `map(object({ location = optional(string, "global") admins = optional(list(string), []) viewers = optional(list(string), []) }))` | `{}` | no | Declarative Dataplex Context Set EntryGroup IAM bindings keyed by Context Set EntryGroup ID |
+| `context_set_iam_sync_enabled` | `bool` | `true` | no | Whether Hub reconciles Policy v3 conditional Content IAM bindings on Context Sets |
+| `context_set_sync_enabled` | `bool` | `true` | no | Whether Hub reconciles Dataplex Context Sets, entries, and reference EntryLinks |
 | `control_plane_topic` | `string` | *required* | no | The Pub/Sub topic ID for the control plane ingestion |
 | `create_gateway_invoker` | `bool` | `false` | no | Whether to create the IAM binding for the Gateway service account |
 | `current_health_view_id` | `string` | `"asset_current_health"` | no | BigQuery view ID for latest asset health analytical projection |
@@ -145,6 +149,8 @@ module "hub" {
 | `console_service_account_email` | no | The service account email of the Supercargo Console companion service |
 | `console_service_name` | no | The name of the Supercargo Console companion Cloud Run service |
 | `console_service_url` | no | The URI of the Supercargo Console companion Cloud Run service |
+| `context_set_adopted_ids` | no | Configured map of Data Product URN/slug to adopted Dataplex Context Set IDs |
+| `context_set_iam_bindings` | no | Configured declarative Dataplex Context Set EntryGroup IAM bindings |
 | `contract_changed_topic_id` | no | Pub/Sub topic ID for contract changed events |
 | `contract_deleted_topic_id` | no | Pub/Sub topic ID for contract deleted events |
 | `dashboard_governance_url` | no | Direct GCP Console URL to the Governance & Privacy Plane dashboard |
@@ -164,6 +170,8 @@ module "hub" {
 | `health_events_subscription_name` | no | The Pub/Sub BigQuery subscription name for health events |
 | `health_events_topic_id` | no | The Pub/Sub topic ID for asset health transition events |
 | `health_events_topic_name` | no | The Pub/Sub topic name for asset health transition events |
+| `hub_dataplex_content_roles` | no | List of GA predefined Dataplex Content IAM roles granted to the Hub runtime service account |
+| `hub_dataplex_entry_links_custom_role_id` | no | Custom IAM role ID for EntryLinks (null: useReferenceEntryLink, useDefinitionEntryLink, useSynonymEntryLink, and dataplex.entryLinks.* are covered by GA predefined roles/dataplex.contentAdmin and roles/dataplex.catalogAdmin) |
 | `hub_service_account_email` | no | The service account email of the Hub runtime service |
 | `incident_events_dlq_topic_name` | no | The Pub/Sub dead-letter topic name for asset incident CDC events |
 | `incident_events_subscription_name` | no | The Pub/Sub BigQuery subscription name for bounded asset incident CDC events |
