@@ -126,3 +126,19 @@ variable "sla_tier" {
     error_message = "The sla_tier variable must be one of: TIER_1, TIER_2, TIER_3."
   }
 }
+
+variable "labels" {
+  description = "Map of RFC-1035 compliant GCP resource labels (max 64 entries) applied across the Analytics Runner Cloud Run v2 Job."
+  type        = map(string)
+  default     = {}
+  validation {
+    condition = length(var.labels) <= 64 && alltrue([
+      for k, v in var.labels : (
+        can(regex("^[a-z][a-z0-9_-]{0,62}$", k)) &&
+        !startswith(k, "goog") &&
+        can(regex("^[a-z0-9_-]{1,63}$", v))
+      )
+    ])
+    error_message = "labels must contain at most 64 entries, with keys matching ^[a-z][a-z0-9_-]{0,62}$ (not starting with 'goog') and values matching ^[a-z0-9_-]{1,63}$."
+  }
+}

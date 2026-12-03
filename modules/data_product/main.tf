@@ -56,12 +56,16 @@ locals {
   all_consumer_members = toset(compact([
     for c in var.authorized_consumers : trimspace(c)
   ]))
+
+  finops_labels = merge(var.labels, data.supercargo_data_product.this.finops_labels)
 }
 
 data "supercargo_data_product" "this" {
   manifest_file = var.manifest_file
   project       = var.project_id
   lock_dir      = var.lock_dir
+  domain        = var.domain
+  cost_center   = var.cost_center
 }
 
 module "gateway" {
@@ -111,6 +115,7 @@ module "gateway" {
   unacked_message_age_threshold_seconds = var.unacked_message_age_threshold_seconds
 
   contracts = local.gateway_contracts
+  labels    = local.finops_labels
 }
 
 resource "google_bigquery_dataset" "internal" {
@@ -118,6 +123,7 @@ resource "google_bigquery_dataset" "internal" {
   dataset_id                 = local.internal_dataset_id
   location                   = var.region
   delete_contents_on_destroy = !var.bigquery_deletion_protection
+  labels                     = local.finops_labels
 }
 
 resource "google_bigquery_dataset" "public" {
@@ -125,6 +131,7 @@ resource "google_bigquery_dataset" "public" {
   dataset_id                 = local.public_dataset_id
   location                   = var.region
   delete_contents_on_destroy = !var.bigquery_deletion_protection
+  labels                     = local.finops_labels
 }
 
 resource "google_bigquery_dataset_access" "internal_views_delegation" {
@@ -147,6 +154,7 @@ resource "google_bigquery_table" "inputs" {
   table_id            = try(each.value.table_name, each.value.record_name, each.value.name)
   deletion_protection = var.bigquery_deletion_protection
   schema              = each.value.schema_json
+  labels              = local.finops_labels
 }
 
 resource "google_bigquery_table" "outputs" {
@@ -155,6 +163,7 @@ resource "google_bigquery_table" "outputs" {
   dataset_id          = google_bigquery_dataset.public.dataset_id
   table_id            = each.value.name
   deletion_protection = var.bigquery_deletion_protection
+  labels              = local.finops_labels
 
   view {
     query          = each.value.view_query

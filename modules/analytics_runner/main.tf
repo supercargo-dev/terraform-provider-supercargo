@@ -20,8 +20,11 @@ resource "google_cloud_run_v2_job" "analytics_runner" {
   location            = var.region
   project             = var.project_id
   deletion_protection = var.deletion_protection
+  labels              = var.labels
 
   template {
+    labels = var.labels
+
     template {
       service_account = local.runner_sa_email
       max_retries     = var.max_retries

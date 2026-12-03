@@ -40,6 +40,10 @@ func newTestConfigModel(manifestFile, id, version, project string) supercargoDat
 		Outputs:               types.MapNull(outputPortObjectType),
 		Inputs:                types.MapNull(inputPortObjectType),
 		PAMEntitlements:       types.MapNull(pamEntitlementObjectType),
+		Domain:                types.StringNull(),
+		CostCenter:            types.StringNull(),
+		Team:                  types.StringNull(),
+		FinOpsLabels:          types.MapNull(types.StringType),
 	}
 	if manifestFile != "" {
 		m.ManifestFile = types.StringValue(manifestFile)

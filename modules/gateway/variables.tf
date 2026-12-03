@@ -304,3 +304,19 @@ variable "unacked_message_age_threshold_seconds" {
   type        = number
   default     = null
 }
+
+variable "labels" {
+  description = "Map of RFC-1035 compliant GCP resource labels (max 64 entries) applied across gateway Cloud Run, Pub/Sub, and BigQuery resources."
+  type        = map(string)
+  default     = {}
+  validation {
+    condition = length(var.labels) <= 64 && alltrue([
+      for k, v in var.labels : (
+        can(regex("^[a-z][a-z0-9_-]{0,62}$", k)) &&
+        !startswith(k, "goog") &&
+        can(regex("^[a-z0-9_-]{1,63}$", v))
+      )
+    ])
+    error_message = "labels must contain at most 64 entries, with keys matching ^[a-z][a-z0-9_-]{0,62}$ (not starting with 'goog') and values matching ^[a-z0-9_-]{1,63}$."
+  }
+}

@@ -61,4 +61,5 @@ module "bento_ingress" {
   alert_notification_channels  = var.alert_notification_channels
   hmac_reject_burst_threshold  = var.bento_hmac_reject_burst_threshold
   sla_tier                     = var.sla_tier
+  labels                       = local.finops_labels
 }

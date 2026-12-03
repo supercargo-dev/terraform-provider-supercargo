@@ -462,3 +462,39 @@ variable "bento_hmac_reject_burst_threshold" {
   default     = 50
 }
 
+variable "domain" {
+  description = "Optional RFC-1035 business domain override for canonical sc_domain FinOps attribution."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.domain == "" || can(regex("^[a-z0-9_-]{1,63}$", var.domain))
+    error_message = "domain must be empty or match ^[a-z0-9_-]{1,63}$."
+  }
+}
+
+variable "cost_center" {
+  description = "Optional RFC-1035 organizational cost center override for canonical sc_cost_center FinOps attribution."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.cost_center == "" || can(regex("^[a-z0-9_-]{1,63}$", var.cost_center))
+    error_message = "cost_center must be empty or match ^[a-z0-9_-]{1,63}$."
+  }
+}
+
+variable "labels" {
+  description = "Map of RFC-1035 compliant GCP resource labels (max 64 entries) merged beneath canonical sc_* FinOps attribution labels."
+  type        = map(string)
+  default     = {}
+  validation {
+    condition = length(var.labels) <= 64 && alltrue([
+      for k, v in var.labels : (
+        can(regex("^[a-z][a-z0-9_-]{0,62}$", k)) &&
+        !startswith(k, "goog") &&
+        can(regex("^[a-z0-9_-]{1,63}$", v))
+      )
+    ])
+    error_message = "labels must contain at most 64 entries, with keys matching ^[a-z][a-z0-9_-]{0,62}$ (not starting with 'goog') and values matching ^[a-z0-9_-]{1,63}$."
+  }
+}
+

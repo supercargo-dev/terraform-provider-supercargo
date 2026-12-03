@@ -52,6 +52,7 @@ resource "google_cloud_run_v2_service" "gateway" {
   custom_audiences = var.custom_audiences
 
   deletion_protection = false
+  labels              = var.labels
 
   depends_on = [
     time_sleep.wait_for_gateway_apis,
@@ -64,6 +65,7 @@ resource "google_cloud_run_v2_service" "gateway" {
 
   template {
     service_account = local.service_account_email
+    labels          = var.labels
 
     scaling {
       min_instance_count = 0
@@ -179,18 +181,21 @@ resource "google_cloud_run_v2_service" "gateway" {
 resource "google_pubsub_topic" "raw" {
   name       = "raw-${var.product_id}${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
   project    = var.project_id
+  labels     = var.labels
   depends_on = [google_project_service.gateway_apis]
 }
 
 resource "google_pubsub_topic" "clean" {
   name       = "clean-${var.product_id}${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
   project    = var.project_id
+  labels     = var.labels
   depends_on = [google_project_service.gateway_apis]
 }
 
 resource "google_pubsub_topic" "dlq" {
   name       = "dlq-${var.product_id}${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
   project    = var.project_id
+  labels     = var.labels
   depends_on = [google_project_service.gateway_apis]
 }
 
@@ -199,6 +204,7 @@ resource "google_bigquery_table" "validated_data" {
   dataset_id = var.bigquery_dataset_id
   table_id   = "validated_${replace(each.key, "-", "_")}${var.name_suffix != "" ? "_${var.name_suffix}" : ""}"
   project    = var.project_id
+  labels     = var.labels
 
   deletion_protection = var.bigquery_deletion_protection
 

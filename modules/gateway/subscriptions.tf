@@ -42,6 +42,7 @@ resource "google_pubsub_subscription" "raw_push" {
   name    = "raw-sub-${var.product_id}${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
   topic   = google_pubsub_topic.raw.name
   project = var.project_id
+  labels  = var.labels
 
   depends_on = [google_cloud_run_v2_service_iam_member.invoker]
 
@@ -74,6 +75,7 @@ resource "google_pubsub_subscription" "clean_sub" {
   name    = "clean-sub-${var.product_id}${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
   topic   = google_pubsub_topic.clean.name
   project = var.project_id
+  labels  = var.labels
 
   message_retention_duration = var.pubsub_message_retention_duration
   expiration_policy {
@@ -87,6 +89,7 @@ resource "google_pubsub_subscription" "clean_bq" {
   name     = "clean-bq-${var.product_id}-${replace(each.key, "-", "_")}${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
   topic    = google_pubsub_topic.clean.name
   project  = var.project_id
+  labels   = var.labels
 
   message_retention_duration = var.pubsub_message_retention_duration
   expiration_policy {
@@ -152,6 +155,7 @@ resource "google_pubsub_subscription" "dlq_sub" {
   name    = "dlq-sub-${var.product_id}${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
   topic   = google_pubsub_topic.dlq.name
   project = var.project_id
+  labels  = var.labels
 
   message_retention_duration = var.pubsub_message_retention_duration
   expiration_policy {

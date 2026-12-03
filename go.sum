@@ -174,8 +174,8 @@ github.com/stretchr/objx v0.5.3/go.mod h1:rDQraq+vQZU7Fde9LOZLr8Tax6zZvy4kuNKF+Q
 github.com/stretchr/testify v1.7.2/go.mod h1:R6va5+xMeoiuVRoj+gSkQ7d3FALtqAAGI1FQKckRals=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
-github.com/supercargo-dev/core v0.0.0-20261126064914-1a3b6fcd69c0 h1:wxX+DKfNQMsCCqDdZ0ypJ/CNSk0uRT1/drrRSjNdZRI=
-github.com/supercargo-dev/core v0.0.0-20261126064914-1a3b6fcd69c0/go.mod h1:dLIMqLrGU791Uh8zGw0gn8X1K2H9EfX0HxaYXr5svTU=
+github.com/supercargo-dev/core v0.0.0-20261203220812-cb4d39db4788 h1:w29I+XUtRFwqGofvxtc7M2H5zVGm3OLpUMolmpDZbsU=
+github.com/supercargo-dev/core v0.0.0-20261203220812-cb4d39db4788/go.mod h1:QVY/PegJoDRdO9R7ghYEpBnGS7vEwggg+bNYjBSu36I=
 github.com/twmb/murmur3 v1.2.2 h1:XUKzAiw6XPwHy5prnd/jEEV1C7IYinixLa8xOBB/g4k=
 github.com/twmb/murmur3 v1.2.2/go.mod h1:LVqs/avIy0flspVtmBd4VSbogDepFl6Wkj0i0ToccHE=
 github.com/vmihailenco/msgpack v3.3.3+incompatible/go.mod h1:fy3FlTQTDXWkZ7Bh6AcGMlsjHatGryHQYUTf1ShIgkk=
