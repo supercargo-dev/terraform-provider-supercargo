@@ -280,3 +280,23 @@ output "job_monitoring_notification_channel_id" {
   value       = var.enable_job_monitoring_integration ? google_monitoring_notification_channel.hub_events[0].id : null
 }
 
+output "hub_dataplex_content_roles" {
+  description = "List of GA predefined Dataplex Content IAM roles granted to the Hub runtime service account"
+  value       = ["roles/dataplex.contentCreator", "roles/dataplex.contentAdmin"]
+}
+
+output "hub_dataplex_entry_links_custom_role_id" {
+  description = "Custom IAM role ID for EntryLinks (null: useReferenceEntryLink, useDefinitionEntryLink, useSynonymEntryLink, and dataplex.entryLinks.* are covered by GA predefined roles/dataplex.contentAdmin and roles/dataplex.catalogAdmin)"
+  value       = null
+}
+
+output "context_set_adopted_ids" {
+  description = "Configured map of Data Product URN/slug to adopted Dataplex Context Set IDs"
+  value       = var.context_set_adopted_ids
+}
+
+output "context_set_iam_bindings" {
+  description = "Configured declarative Dataplex Context Set EntryGroup IAM bindings"
+  value       = var.context_set_iam_bindings
+}
+

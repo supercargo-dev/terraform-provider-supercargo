@@ -4,6 +4,28 @@ locals {
   default_job_sink_filter         = "resource.type = \"cloud_run_job\" AND (log_name =~ \"run.googleapis.com%2Fjob-execution-result\" OR textPayload =~ \"Completed with status:\")"
   console_iap_audience            = var.console_iap_audience != "" ? var.console_iap_audience : (var.console_iap_enabled ? "/projects/${var.project_number}/locations/${var.region}/services/console${var.name_suffix != "" ? "-${var.name_suffix}" : ""}" : "")
   console_telemetry_identity_salt = var.console_telemetry_identity_salt != "" ? var.console_telemetry_identity_salt : "supercargo-${var.project_id}-${var.environment}-telemetry-salt"
+  context_set_iam_bindings_flat = {
+    for item in flatten([
+      for entry_group_id, cfg in var.context_set_iam_bindings : concat(
+        [
+          for member in distinct(cfg.admins) : {
+            entry_group_id = entry_group_id
+            location       = cfg.location
+            role           = "roles/dataplex.contentAdmin"
+            member         = member
+          }
+        ],
+        [
+          for member in distinct(cfg.viewers) : {
+            entry_group_id = entry_group_id
+            location       = cfg.location
+            role           = "roles/dataplex.contentViewer"
+            member         = member
+          }
+        ]
+      )
+    ]) : "${item.entry_group_id}|${item.role}|${item.member}" => item
+  }
 }
 
 data "google_project" "project" {
@@ -61,6 +83,38 @@ resource "google_project_iam_member" "hub_dataplex_data_products_admin" {
   role       = "roles/dataplex.dataProductsAdmin"
   member     = "serviceAccount:${google_service_account.hub_runtime.email}"
   depends_on = [google_project_service.hub_apis]
+}
+
+// Grant Hub Dataplex Content IAM parity for native Context Set creation
+// (dataplex.entryGroups.createContextSet is granted only by roles/dataplex.contentCreator)
+// and full Context Set / EntryLink ownership via GA predefined roles/dataplex.contentAdmin.
+// Note: No google_project_iam_custom_role is created (avoiding GCP's 7-day soft-delete
+// tombstone), because GA roles/dataplex.contentAdmin + roles/dataplex.catalogAdmin already
+// grant dataplex.entryGroups.use{Reference,Definition,Synonym}EntryLink,
+// dataplex.entryLinks.{create,update,delete,get,reference}, and dataplex.entryLinkTypes.use.
+resource "google_project_iam_member" "hub_dataplex_content_creator" {
+  project    = var.project_id
+  role       = "roles/dataplex.contentCreator"
+  member     = "serviceAccount:${google_service_account.hub_runtime.email}"
+  depends_on = [google_project_service.hub_apis]
+}
+
+resource "google_project_iam_member" "hub_dataplex_content_admin" {
+  project    = var.project_id
+  role       = "roles/dataplex.contentAdmin"
+  member     = "serviceAccount:${google_service_account.hub_runtime.email}"
+  depends_on = [google_project_service.hub_apis]
+}
+
+// Declarative Terraform IAM bindings strictly on Context Set EntryGroups (never legacy EntryGroups).
+resource "google_dataplex_entry_group_iam_member" "context_set_iam" {
+  for_each       = local.context_set_iam_bindings_flat
+  project        = var.project_id
+  location       = each.value.location
+  entry_group_id = each.value.entry_group_id
+  role           = each.value.role
+  member         = each.value.member
+  depends_on     = [google_project_service.hub_apis]
 }
 
 # Grant Gateway Service Account access to invoke Hub (IAM auth)
@@ -497,6 +551,8 @@ resource "google_cloud_run_v2_service" "hub" {
   depends_on = [
     time_sleep.wait_for_apis,
     google_project_iam_member.hub_firestore_user,
+    google_project_iam_member.hub_dataplex_content_creator,
+    google_project_iam_member.hub_dataplex_content_admin,
   ]
 
   template {
@@ -591,6 +647,24 @@ resource "google_cloud_run_v2_service" "hub" {
       env {
         name  = "DATAPLEX_STREAMING_ENABLED"
         value = tostring(var.dataplex_streaming_enabled)
+      }
+
+      env {
+        name  = "CONTEXT_SET_SYNC_ENABLED"
+        value = tostring(var.context_set_sync_enabled)
+      }
+
+      env {
+        name  = "CONTEXT_SET_IAM_SYNC_ENABLED"
+        value = tostring(var.context_set_iam_sync_enabled)
+      }
+
+      dynamic "env" {
+        for_each = length(var.context_set_adopted_ids) > 0 ? [1] : []
+        content {
+          name  = "CONTEXT_SET_ADOPTED_IDS"
+          value = jsonencode(var.context_set_adopted_ids)
+        }
       }
 
       env {
