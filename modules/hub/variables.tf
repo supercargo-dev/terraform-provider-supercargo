@@ -310,6 +310,68 @@ variable "dataplex_streaming_enabled" {
   default     = true
 }
 
+variable "context_set_sync_enabled" {
+  description = "Whether Hub reconciles Dataplex Context Sets, entries, and reference EntryLinks"
+  type        = bool
+  default     = true
+}
+
+variable "context_set_iam_sync_enabled" {
+  description = "Whether Hub reconciles Policy v3 conditional Content IAM bindings on Context Sets"
+  type        = bool
+  default     = true
+}
+
+variable "context_set_adopted_ids" {
+  description = "Map of Data Product URN/slug to pre-existing Dataplex Context Set ID or resource name (wired to CONTEXT_SET_ADOPTED_IDS as JSON)"
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition = alltrue([
+      for k, v in var.context_set_adopted_ids :
+      trimspace(k) != "" &&
+      trimspace(v) != "" &&
+      (can(regex("^[a-z][a-z0-9-]{0,62}$", v)) || can(regex("^projects/[^/]+/locations/[^/]+/entryGroups/[a-z][a-z0-9-]{0,62}$", v))) &&
+      !contains(["@bigquery", "@dataplex", "supercargo-semantic-links", "supercargo-systems"], reverse(split("/", v))[0]) &&
+      !startswith(reverse(split("/", v))[0], "@") &&
+      !startswith(reverse(split("/", v))[0], "urn-supercargo-hub-product-")
+    ])
+    error_message = "Each context_set_adopted_ids entry must have a non-empty key and a valid Context Set ID (^[a-z][a-z0-9-]{0,62}$ or projects/<p>/locations/<l>/entryGroups/<id>), and must not target @bigquery, @dataplex, supercargo-semantic-links, supercargo-systems, or urn-supercargo-hub-product-*."
+  }
+}
+
+variable "context_set_iam_bindings" {
+  description = "Declarative Dataplex Context Set EntryGroup IAM bindings keyed by Context Set EntryGroup ID"
+  type = map(object({
+    location = optional(string, "global")
+    admins   = optional(list(string), [])
+    viewers  = optional(list(string), [])
+  }))
+  default = {}
+
+  validation {
+    condition = alltrue([
+      for k, _ in var.context_set_iam_bindings :
+      can(regex("^[a-z][a-z0-9-]{0,62}$", k)) &&
+      !contains(["@bigquery", "@dataplex", "supercargo-semantic-links", "supercargo-systems"], k) &&
+      !startswith(k, "@") &&
+      !startswith(k, "urn-supercargo-hub-product-")
+    ])
+    error_message = "Each key in context_set_iam_bindings must match ^[a-z][a-z0-9-]{0,62}$ and must not target reserved/legacy EntryGroup IDs (@bigquery, @dataplex, supercargo-semantic-links, supercargo-systems, urn-supercargo-hub-product-*)."
+  }
+
+  validation {
+    condition = alltrue([
+      for _, cfg in var.context_set_iam_bindings :
+      trimspace(cfg.location) != "" &&
+      alltrue([for m in cfg.admins : trimspace(m) != ""]) &&
+      alltrue([for m in cfg.viewers : trimspace(m) != ""])
+    ])
+    error_message = "Each context_set_iam_bindings entry must specify a non-empty location and non-empty IAM member strings in admins/viewers."
+  }
+}
+
 variable "openlineage_invoker_service_accounts" {
   description = "Optional list of service account emails (or serviceAccount: members) granted roles/run.invoker on Hub for OpenLineage push ingress"
   type        = list(string)
