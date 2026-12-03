@@ -644,7 +644,9 @@ func TestModules_DataProduct_DLTIngress(t *testing.T) {
 		assert.Contains(t, jobBlock, "compact(flatten([", "job args must use compact(flatten([...])) (AC-3)")
 		assert.Contains(t, jobBlock, `"--source"`, "job args must include --source")
 		assert.Contains(t, jobBlock, `"--contract-urn"`, "job args must include --contract-urn")
-		assert.Contains(t, jobBlock, `try(each.value.contract_urn, try(each.value.contract.urn, try(each.value.contract, each.key)))`, "job args must resolve contract URN supporting nested contract.urn, direct contract string, or port key fallback")
+		assert.Contains(t, jobBlock, `try(each.value.contract_urn, "")`, "job args must resolve contract_urn")
+		assert.Contains(t, jobBlock, `try(each.value.contract.urn, "")`, "job args must resolve nested contract.urn")
+		assert.Contains(t, jobBlock, `urn:supercargo:hub:contract:${local.product_id}-internal-${each.key}:v1`, "job args must synthesize internal contract URN fallback when contract/contract_urn omitted")
 		assert.Contains(t, jobBlock, `"--product-urn"`, "job args must include --product-urn")
 		assert.Contains(t, jobBlock, `data.supercargo_data_product.this.urn`, "job args must reference data.supercargo_data_product.this.urn for --product-urn (AC-3)")
 		assert.Contains(t, jobBlock, `"--destination"`, "job args must include --destination")
@@ -654,8 +656,8 @@ func TestModules_DataProduct_DLTIngress(t *testing.T) {
 		assert.Contains(t, jobBlock, `"--pipeline-name"`, "job args must include --pipeline-name")
 		assert.Contains(t, jobBlock, `"dlt_${replace(local.product_id, "-", "_")}_${replace(each.key, "-", "_")}${var.name_suffix != "" ? "_${replace(var.name_suffix, "-", "_")}" : ""}"`, "job args pipeline-name must format with underscores and optional name_suffix")
 
-		// Table fallback for sql_database and filesystem
-		assert.Contains(t, jobBlock, `["--table", try(each.value.table, each.key)]`, "job args must append --table with fallback to each.key for sql_database/filesystem (AC-3)")
+		// Table fallback for sql_database, filesystem, and google_sheets
+		assert.Contains(t, jobBlock, `["--table", try(each.value.table, "") != "" ? each.value.table : each.key]`, "job args must append --table with fallback to each.key for sql_database/filesystem/google_sheets (AC-3, AC-7)")
 
 		// Optional field guards
 		assert.Contains(t, jobBlock, `"--cursor-field"`, "job args must support optional --cursor-field")

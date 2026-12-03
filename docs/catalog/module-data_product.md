@@ -70,6 +70,8 @@ module "data_product" {
 | `dlq_unacked_message_age_seconds` | `number` | `300` | no | Threshold age (in seconds) of oldest unacknowledged message in DLQ to trigger alert |
 | `dlt_cpu` | `string` | `"1"` | no | The CPU allocation for DLT Cloud Run jobs |
 | `dlt_deletion_protection` | `bool` | `false` | no | Whether to protect DLT Cloud Run v2 Jobs from accidental deletion |
+| `dlt_gsheet_state_bucket_prefix` | `string` | `""` | no | Optional prefix prepended to the deterministic GCS state bucket name provisioned for Google Sheets DLT input ports. |
+| `dlt_job_invoker_members` | `list(string)` | `[]` | no | List of IAM members (e.g., Apps Script or workflow service accounts) granted least-privilege roles/run.invoker on Google Sheets DLT Cloud Run v2 Jobs. Never grants roles/run.developer or runWithOverrides. |
 | `dlt_max_retries` | `number` | `3` | no | The maximum number of retry attempts for failed DLT Cloud Run jobs |
 | `dlt_memory` | `string` | `"1Gi"` | no | The memory limit for DLT Cloud Run jobs |
 | `dlt_runner_image` | `string` | `"ghcr.io/supercargo-dev/supercargo-dlt-runner:latest"` | no | The container image for DLT pipeline runners |
@@ -133,6 +135,7 @@ module "data_product" {
 | `dlt_backfill_commands` | no | Ready-to-run gcloud commands for ad-hoc DLT historical backfills |
 | `dlt_cloud_run_job_names` | no | Map of DLT input port names to their Cloud Run v2 Job names |
 | `dlt_cloud_scheduler_job_ids` | no | Map of DLT input port names to their Cloud Scheduler job IDs |
+| `dlt_gsheet_state_bucket_name` | no | The name of the GCS state bucket provisioned for Google Sheets DLT input ports (null if no Google Sheets ports declared) |
 | `dlt_runner_service_account_email` | no | The email of the DLT Runner Service Account (null if no DLT ports declared) |
 | `dlt_scheduler_service_account_email` | no | The email of the DLT Cloud Scheduler Service Account (null if no DLT ports declared) |
 | `gateway_service_name` | no | The name of the Gateway Cloud Run service |

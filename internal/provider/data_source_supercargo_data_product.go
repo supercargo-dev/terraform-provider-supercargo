@@ -742,11 +742,8 @@ func (d *supercargoDataProductDataSource) Read(ctx context.Context, req datasour
 	}
 
 	// Derive product slug / ID
-	productSlug := productUrn
-	if idx := strings.LastIndex(productUrn, ":"); idx >= 0 && idx < len(productUrn)-1 {
-		productSlug = productUrn[idx+1:]
-	}
-	productSlug = strings.ReplaceAll(productSlug, "-", "_")
+	rawProductSlug := manifest.ExtractProductSlugFromURN(productUrn)
+	productSlug := strings.ReplaceAll(rawProductSlug, "-", "_")
 	data.PublicDatasetID = types.StringValue(productSlug)
 	data.InternalDatasetID = types.StringValue(productSlug + "_internal")
 
@@ -756,7 +753,7 @@ func (d *supercargoDataProductDataSource) Read(ctx context.Context, req datasour
 		explicitLockDir = data.LockDir.ValueString()
 	}
 
-	discoveredLockDir, foundLock, lockErr := manifest.DiscoverLockDir(manifestPath, productSlug, explicitLockDir)
+	discoveredLockDir, foundLock, lockErr := manifest.DiscoverLockDir(manifestPath, rawProductSlug, explicitLockDir)
 	if explicitLockDir != "" && (!foundLock || lockErr != nil) {
 		resp.Diagnostics.AddError(
 			"Explicitly Configured Lock Directory Missing",

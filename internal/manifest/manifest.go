@@ -36,6 +36,44 @@ const (
 type SchemaOptions struct {
 	IngestionEngine    IngestionEngine
 	IncludeDLTMetadata bool
+	IncludeGSheetCDC   bool
+}
+
+// IsGoogleSheetsDLTSource reports whether source targets the dlt://google_sheets connector.
+func IsGoogleSheetsDLTSource(source string) bool {
+	src := strings.ToLower(strings.TrimSpace(source))
+	const prefix = "dlt://google_sheets"
+	return src == prefix || strings.HasPrefix(src, prefix+"/") || strings.HasPrefix(src, prefix+"?")
+}
+
+// ExtractProductSlugFromURN extracts the product slug from a product URN,
+// handling both versioned (urn:supercargo:hub:product:<slug>:v1) and unversioned URNs.
+func ExtractProductSlugFromURN(urn string) string {
+	trimmed := strings.TrimSpace(urn)
+	if trimmed == "" {
+		return ""
+	}
+	parts := strings.Split(trimmed, ":")
+	if len(parts) == 1 {
+		return trimmed
+	}
+	last := strings.TrimSpace(parts[len(parts)-1])
+	if len(parts) >= 3 && isVersionSegment(last) {
+		return strings.TrimSpace(parts[len(parts)-2])
+	}
+	return last
+}
+
+func isVersionSegment(s string) bool {
+	if len(s) < 2 || (s[0] != 'v' && s[0] != 'V') {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // ManifestExtras carries optional YAML-only port lineage fields (output_ports[].source_ref and transforms)
@@ -113,6 +151,10 @@ func LoadManifestExtras(manifestPath string) ManifestExtras {
 			Name      string `yaml:"name"`
 			SourceRef string `yaml:"source_ref"`
 		} `yaml:"output_ports"`
+		Outputs []struct {
+			Name      string `yaml:"name"`
+			SourceRef string `yaml:"source_ref"`
+		} `yaml:"outputs"`
 		Transforms []struct {
 			Name          string   `yaml:"name"`
 			TargetOutputs []string `yaml:"target_outputs"`
@@ -121,9 +163,13 @@ func LoadManifestExtras(manifestPath string) ManifestExtras {
 	if err := yaml.Unmarshal(data, &raw); err != nil {
 		return extras
 	}
-	if len(raw.OutputPorts) > 0 {
-		extras.OutputSourceRefs = make(map[string]string, len(raw.OutputPorts))
-		for _, op := range raw.OutputPorts {
+	outPorts := raw.OutputPorts
+	if len(outPorts) == 0 && len(raw.Outputs) > 0 {
+		outPorts = raw.Outputs
+	}
+	if len(outPorts) > 0 {
+		extras.OutputSourceRefs = make(map[string]string, len(outPorts))
+		for _, op := range outPorts {
 			if op.Name != "" && op.SourceRef != "" {
 				extras.OutputSourceRefs[op.Name] = op.SourceRef
 			}
@@ -164,9 +210,50 @@ func ResolvePortSchemaOptions(
 	}
 	resolved := SchemaOptions{
 		IncludeDLTMetadata: explicit.IncludeDLTMetadata,
+		IncludeGSheetCDC:   explicit.IncludeGSheetCDC,
 	}
+
+	isGSheetPort := func() bool {
+		if inputPort != nil && IsGoogleSheetsDLTSource(inputPort.Source) {
+			return true
+		}
+		if manifest != nil && contractURN != "" {
+			for _, in := range manifest.InputPorts {
+				if in == nil || !IsGoogleSheetsDLTSource(in.Source) {
+					continue
+				}
+				inURN := in.ContractUrn
+				if in.Contract != nil && in.Contract.Urn != "" {
+					inURN = in.Contract.Urn
+				}
+				if (inURN != "" && inURN == contractURN) || (in.Name != "" && strings.Contains(contractURN, "-internal-"+in.Name)) {
+					return true
+				}
+			}
+		}
+		if outputPort != nil && manifest != nil && outputPort.Contract != nil && outputPort.Contract.Urn != "" {
+			for _, in := range manifest.InputPorts {
+				if in == nil || !IsGoogleSheetsDLTSource(in.Source) {
+					continue
+				}
+				inURN := in.ContractUrn
+				if in.Contract != nil && in.Contract.Urn != "" {
+					inURN = in.Contract.Urn
+				}
+				if inURN != "" && inURN == outputPort.Contract.Urn {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
 	if parsedExplicit != IngestionEngineUnspecified {
 		resolved.IngestionEngine = parsedExplicit
+		if isGSheetPort() {
+			resolved.IncludeGSheetCDC = true
+			resolved.IncludeDLTMetadata = true
+		}
 		return resolved, nil
 	}
 
@@ -174,6 +261,10 @@ func ResolvePortSchemaOptions(
 		return SchemaOptions{}, err
 	} else if ok {
 		resolved.IngestionEngine = eng
+		if isGSheetPort() {
+			resolved.IncludeGSheetCDC = true
+			resolved.IncludeDLTMetadata = true
+		}
 		return resolved, nil
 	}
 
@@ -241,10 +332,20 @@ func ResolvePortSchemaOptions(
 
 	if outputPort != nil {
 		resolved.IngestionEngine = resolveForOutput(outputPort)
+		if isGSheetPort() {
+			resolved.IncludeGSheetCDC = true
+			resolved.IncludeDLTMetadata = true
+		}
 		return resolved, nil
 	}
 
 	if inputPort != nil {
+		if IsGoogleSheetsDLTSource(inputPort.Source) {
+			resolved.IngestionEngine = IngestionEngineDLT
+			resolved.IncludeGSheetCDC = true
+			resolved.IncludeDLTMetadata = true
+			return resolved, nil
+		}
 		if InferIngestionEngine(inputPort.Source, inputPort.Type) == IngestionEngineDLT {
 			resolved.IngestionEngine = IngestionEngineDLT
 			return resolved, nil
@@ -261,6 +362,10 @@ func ResolvePortSchemaOptions(
 		for _, op := range manifest.OutputPorts {
 			if op != nil && op.Contract != nil && op.Contract.Urn == contractURN {
 				resolved.IngestionEngine = resolveForOutput(op)
+				if isGSheetPort() {
+					resolved.IncludeGSheetCDC = true
+					resolved.IncludeDLTMetadata = true
+				}
 				return resolved, nil
 			}
 		}
@@ -273,12 +378,25 @@ func ResolvePortSchemaOptions(
 				inURN = in.Contract.Urn
 			}
 			if (inURN != "" && inURN == contractURN) || (in.Name != "" && strings.Contains(contractURN, "-internal-"+in.Name)) {
+				if IsGoogleSheetsDLTSource(in.Source) {
+					resolved.IngestionEngine = IngestionEngineDLT
+					resolved.IncludeGSheetCDC = true
+					resolved.IncludeDLTMetadata = true
+					return resolved, nil
+				}
 				if InferIngestionEngine(in.Source, in.Type) == IngestionEngineDLT {
 					resolved.IngestionEngine = IngestionEngineDLT
 					return resolved, nil
 				}
 			}
 		}
+	}
+
+	if isGSheetPort() {
+		resolved.IngestionEngine = IngestionEngineDLT
+		resolved.IncludeGSheetCDC = true
+		resolved.IncludeDLTMetadata = true
+		return resolved, nil
 	}
 
 	if hasManifestLabel {
@@ -321,6 +439,47 @@ type rawContractField struct {
 	Mode        string             `yaml:"mode" json:"mode"`
 	Description string             `yaml:"description" json:"description"`
 	Fields      []rawContractField `yaml:"fields" json:"fields"`
+}
+
+type rawRecordSpec struct {
+	Name   string `yaml:"name"`
+	Fields map[string]struct {
+		Type        string `yaml:"type"`
+		Required    bool   `yaml:"required"`
+		PrimaryKey  bool   `yaml:"primary_key"`
+		Description string `yaml:"description"`
+	} `yaml:"fields"`
+}
+
+func parseRecordSpecFields(data []byte) ([]rawContractField, string, error) {
+	var rec rawRecordSpec
+	if err := yaml.Unmarshal(data, &rec); err != nil {
+		return nil, "", err
+	}
+	names := make([]string, 0, len(rec.Fields))
+	for name := range rec.Fields {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	fields := make([]rawContractField, 0, len(names))
+	for _, name := range names {
+		f := rec.Fields[name]
+		upperType := strings.ToUpper(strings.TrimSpace(f.Type))
+		mode := "NULLABLE"
+		if strings.HasPrefix(upperType, "LIST<") || strings.HasPrefix(upperType, "ARRAY<") || strings.HasPrefix(upperType, "[]") || upperType == "LIST" || upperType == "ARRAY" {
+			mode = "REPEATED"
+		} else if f.Required || f.PrimaryKey {
+			mode = "REQUIRED"
+		}
+		fields = append(fields, rawContractField{
+			Name:        name,
+			Type:        f.Type,
+			Mode:        mode,
+			Description: f.Description,
+		})
+	}
+	return fields, rec.Name, nil
 }
 
 // BQFieldJSON represents a field in a BigQuery JSON schema.
@@ -369,11 +528,13 @@ func Load(path string) (*hubv1.ProductManifest, error) {
 		return nil, fmt.Errorf("failed to unmarshal YAML: %w", err)
 	}
 
+	normalizeAuthoringProductManifest(path, raw)
+
 	if slaRaw, ok := raw["sla"].(map[string]any); ok {
 		if tierVal, ok := slaRaw["tier"].(string); ok && tierVal != "" {
 			parsedTier, ok := ParseSLATier(tierVal)
 			if !ok {
-				return nil, fmt.Errorf("invalid SLA tier: '%s' is not a valid SLA tier. Valid values include: SLA_TIER_1_MISSION_CRITICAL (GOLD, TIER_1, MISSION_CRITICAL), SLA_TIER_2_IMPORTANT (SILVER, TIER_2, IMPORTANT), SLA_TIER_3_BEST_EFFORT (BRONZE, TIER_3, BEST_EFFORT)", tierVal)
+				return nil, fmt.Errorf("invalid SLA tier: '%s' is not a valid SLA tier. Valid values include: SLA_TIER_1_MISSION_CRITICAL (GOLD, TIER_1, MISSION_CRITICAL), SLA_TIER_2_IMPORTANT (SILVER, TIER_2, IMPORTANT), SLA_TIER_3_BEST_EFFORT (BRONZE, TIER_3, BEST_EFFORT)", ScrubBearerTokens(tierVal))
 			}
 			slaRaw["tier"] = parsedTier.String()
 		}
@@ -391,10 +552,280 @@ func Load(path string) (*hubv1.ProductManifest, error) {
 		DiscardUnknown: true, // Allow for fields in YAML that aren't in Proto yet
 	}
 	if err := unmarshaler.Unmarshal(jsonBytes, manifest); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal JSON to Proto: %w", err)
+		return nil, fmt.Errorf("failed to unmarshal JSON to Proto: %s", ScrubBearerTokens(err.Error()))
 	}
 
 	return manifest, nil
+}
+
+func stringFromAny(v any) string {
+	s, ok := v.(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(s)
+}
+
+func cloneAnyMap(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func normalizeLensEnumString(raw string) string {
+	norm := strings.ToUpper(strings.TrimSpace(raw))
+	if norm == "" {
+		return ""
+	}
+	if _, ok := hubv1.LensType_value[norm]; ok {
+		return norm
+	}
+	prefixed := "LENS_TYPE_" + strings.ReplaceAll(norm, "-", "_")
+	if _, ok := hubv1.LensType_value[prefixed]; ok {
+		return prefixed
+	}
+	return ""
+}
+
+func normalizeSlugCandidate(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	lastDash := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			b.WriteByte(c)
+			lastDash = false
+		} else if !lastDash && b.Len() > 0 {
+			b.WriteByte('-')
+			lastDash = true
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+func deriveAuthoringProductSlug(path string, raw, metaMap map[string]any, existingURN string) string {
+	if slug := stringFromAny(raw["slug"]); slug != "" {
+		return slug
+	}
+	if existingURN != "" {
+		if slug := ExtractProductSlugFromURN(existingURN); slug != "" {
+			return slug
+		}
+	}
+	base := strings.ToLower(filepath.Base(path))
+	for _, suffix := range []string{".product.sc.yaml", ".product.sc.yml"} {
+		if strings.HasSuffix(base, suffix) {
+			if trimmed := strings.TrimSuffix(filepath.Base(path), suffix); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	if name := stringFromAny(metaMap["name"]); name != "" {
+		return normalizeSlugCandidate(name)
+	}
+	if name := stringFromAny(raw["name"]); name != "" {
+		return normalizeSlugCandidate(name)
+	}
+	return ""
+}
+
+func normalizeAuthoringProductManifest(path string, raw map[string]any) {
+	if raw == nil {
+		return
+	}
+	inputPortsSlice, _ := raw["input_ports"].([]any)
+	outputPortsSlice, _ := raw["output_ports"].([]any)
+	inputsRaw, hasInputs := raw["inputs"]
+	outputsRaw, hasOutputs := raw["outputs"]
+	isProductSC := strings.HasSuffix(strings.ToLower(path), ".product.sc.yaml") ||
+		strings.HasSuffix(strings.ToLower(path), ".product.sc.yml") ||
+		strings.EqualFold(stringFromAny(raw["kind"]), "DataProduct")
+
+	if len(inputPortsSlice) > 0 || (!hasInputs && !hasOutputs && !isProductSC) {
+		return
+	}
+
+	metaMap, _ := raw["meta"].(map[string]any)
+	if metaMap == nil {
+		metaMap = make(map[string]any)
+	} else {
+		metaMap = cloneAnyMap(metaMap)
+	}
+
+	urn := stringFromAny(metaMap["urn"])
+	if urn == "" {
+		urn = stringFromAny(raw["urn"])
+	}
+
+	productSlug := deriveAuthoringProductSlug(path, raw, metaMap, urn)
+	if urn == "" && productSlug != "" {
+		urn = fmt.Sprintf("urn:supercargo:hub:product:%s:v1", productSlug)
+	}
+	if urn != "" {
+		metaMap["urn"] = urn
+	}
+	if stringFromAny(metaMap["name"]) == "" {
+		if n := stringFromAny(raw["name"]); n != "" {
+			metaMap["name"] = n
+		}
+	}
+	if stringFromAny(metaMap["version"]) == "" {
+		if v := stringFromAny(raw["version"]); v != "" {
+			metaMap["version"] = v
+		}
+	}
+	if metaMap["owner"] == nil && raw["owner"] != nil {
+		metaMap["owner"] = raw["owner"]
+	}
+	raw["meta"] = metaMap
+
+	if hasInputs && len(inputPortsSlice) == 0 {
+		if inputsList, ok := inputsRaw.([]any); ok && len(inputsList) > 0 {
+			translated := make([]any, 0, len(inputsList))
+			for _, item := range inputsList {
+				m, ok := item.(map[string]any)
+				if !ok || m == nil {
+					continue
+				}
+				port := cloneAnyMap(m)
+				portName := stringFromAny(port["name"])
+				contractURN := stringFromAny(port["contract_urn"])
+				contractVersion := stringFromAny(port["contract_version"])
+				recordRef := stringFromAny(port["record_ref"])
+
+				if contractMap, ok := port["contract"].(map[string]any); ok && contractMap != nil {
+					cm := cloneAnyMap(contractMap)
+					if stringFromAny(cm["urn"]) == "" && contractURN != "" {
+						cm["urn"] = contractURN
+					} else if contractURN == "" && stringFromAny(cm["urn"]) != "" {
+						contractURN = stringFromAny(cm["urn"])
+					}
+					if stringFromAny(cm["version"]) == "" && contractVersion != "" {
+						cm["version"] = contractVersion
+					}
+					port["contract"] = cm
+					if stringFromAny(port["contract_urn"]) == "" && contractURN != "" {
+						port["contract_urn"] = contractURN
+					}
+				} else {
+					if contractURN == "" && recordRef != "" && productSlug != "" && portName != "" {
+						contractURN = fmt.Sprintf("urn:supercargo:hub:contract:%s-internal-%s:v1", productSlug, portName)
+					}
+					if contractURN != "" || recordRef != "" {
+						cm := map[string]any{}
+						if contractURN != "" {
+							cm["urn"] = contractURN
+							port["contract_urn"] = contractURN
+						}
+						if contractVersion != "" {
+							cm["version"] = contractVersion
+						}
+						port["contract"] = cm
+					}
+				}
+
+				switch pk := port["primary_key"].(type) {
+				case []any:
+					parts := make([]string, 0, len(pk))
+					for _, elem := range pk {
+						if s := stringFromAny(elem); s != "" {
+							parts = append(parts, s)
+						}
+					}
+					port["primary_key"] = strings.Join(parts, ",")
+				case []string:
+					parts := make([]string, 0, len(pk))
+					for _, elem := range pk {
+						if s := strings.TrimSpace(elem); s != "" {
+							parts = append(parts, s)
+						}
+					}
+					port["primary_key"] = strings.Join(parts, ",")
+				}
+
+				translated = append(translated, port)
+			}
+			raw["input_ports"] = translated
+		}
+	}
+
+	if hasOutputs && len(outputPortsSlice) == 0 {
+		if outputsList, ok := outputsRaw.([]any); ok && len(outputsList) > 0 {
+			translated := make([]any, 0, len(outputsList))
+			for _, item := range outputsList {
+				m, ok := item.(map[string]any)
+				if !ok || m == nil {
+					continue
+				}
+				port := cloneAnyMap(m)
+				portName := stringFromAny(port["name"])
+				contractURN := stringFromAny(port["contract_urn"])
+				contractVersion := stringFromAny(port["contract_version"])
+
+				if contractMap, ok := port["contract"].(map[string]any); ok && contractMap != nil {
+					cm := cloneAnyMap(contractMap)
+					if stringFromAny(cm["urn"]) == "" && contractURN != "" {
+						cm["urn"] = contractURN
+					}
+					if stringFromAny(cm["version"]) == "" && contractVersion != "" {
+						cm["version"] = contractVersion
+					}
+					port["contract"] = cm
+				} else {
+					if contractURN == "" && productSlug != "" && portName != "" {
+						contractURN = fmt.Sprintf("urn:supercargo:hub:contract:%s-%s:v1", productSlug, portName)
+					}
+					if contractURN != "" || contractVersion != "" {
+						cm := map[string]any{}
+						if contractURN != "" {
+							cm["urn"] = contractURN
+						}
+						if contractVersion != "" {
+							cm["version"] = contractVersion
+						}
+						port["contract"] = cm
+					}
+				}
+
+				if lensRaw := stringFromAny(port["lens"]); lensRaw != "" {
+					if normLens := normalizeLensEnumString(lensRaw); normLens != "" {
+						port["lens"] = normLens
+					} else {
+						delete(port, "lens")
+					}
+				}
+
+				if pkStr, ok := port["primary_key"].(string); ok {
+					trimmed := strings.TrimSpace(pkStr)
+					if trimmed == "" {
+						delete(port, "primary_key")
+					} else {
+						rawParts := strings.Split(trimmed, ",")
+						parts := make([]string, 0, len(rawParts))
+						for _, p := range rawParts {
+							if tp := strings.TrimSpace(p); tp != "" {
+								parts = append(parts, tp)
+							}
+						}
+						port["primary_key"] = parts
+					}
+				}
+
+				translated = append(translated, port)
+			}
+			raw["output_ports"] = translated
+		}
+	}
 }
 
 // ResolveContracts resolves contract YAML files and BigQuery schema JSON files for all input and output ports in a product manifest.
@@ -499,6 +930,30 @@ func ResolveContractsWithOptions(manifestPath string, manifest *hubv1.ProductMan
 			}
 			dataAsset = rawCont.Meta.DataAsset
 			commitSha = rawCont.Meta.CommitSha
+		} else if port.inputPort != nil && strings.TrimSpace(port.inputPort.RecordRef) != "" {
+			recTarget := strings.TrimSpace(port.inputPort.RecordRef)
+			if !filepath.IsAbs(recTarget) {
+				recTarget = filepath.Join(manifestDir, recTarget)
+			}
+			recTarget = filepath.Clean(recTarget)
+			if fi, statErr := os.Stat(recTarget); statErr == nil && !fi.IsDir() {
+				recData, readErr := os.ReadFile(recTarget)
+				if readErr != nil {
+					return nil, fmt.Errorf("failed reading record file %q: %w", recTarget, readErr)
+				}
+				h := sha256.Sum256(recData)
+				contentHash = fmt.Sprintf("%x", h)
+
+				recFields, recName, parseErr := parseRecordSpecFields(recData)
+				if parseErr != nil {
+					return nil, fmt.Errorf("failed parsing record YAML %q: %w", recTarget, parseErr)
+				}
+				rawCont.Schema = recFields
+				if dataAsset == "" {
+					dataAsset = recName
+				}
+				contractPath = recTarget
+			}
 		}
 
 		portOpts, err := ResolvePortSchemaOptions(manifest, port.outputPort, port.inputPort, rawCont.Meta.Labels, contractURN, explicitOpts, extras)
@@ -758,7 +1213,10 @@ func generateBigQuerySchemaJSONWithOptions(fields []rawContractField, opts Schem
 	opts.IngestionEngine = parsedEngine
 
 	bqFields := convertToBQFieldsWithOptions(fields, 0, opts)
-	if opts.IncludeDLTMetadata {
+	if opts.IncludeGSheetCDC {
+		bqFields = prependGSheetCDCBQFields(bqFields)
+	}
+	if opts.IncludeDLTMetadata || opts.IncludeGSheetCDC {
 		bqFields = appendDLTMetadataBQFields(bqFields)
 	}
 	bytes, err := json.MarshalIndent(bqFields, "", "  ")
@@ -821,7 +1279,10 @@ func transformSchemaJSONWithOptions(rawJSON string, opts SchemaOptions) (string,
 		return "", fmt.Errorf("failed parsing static schema JSON: %w", err)
 	}
 	transformed := transformBQFieldsWithOptions(fields, 0, opts)
-	if opts.IncludeDLTMetadata {
+	if opts.IncludeGSheetCDC {
+		transformed = prependGSheetCDCBQFields(transformed)
+	}
+	if opts.IncludeDLTMetadata || opts.IncludeGSheetCDC {
 		transformed = appendDLTMetadataBQFields(transformed)
 	}
 	outBytes, err := json.MarshalIndent(transformed, "", "  ")
@@ -855,6 +1316,55 @@ func transformBQFieldsWithOptions(fields []BQFieldJSON, depth int, opts SchemaOp
 		}
 		out[i] = copied
 	}
+	return out
+}
+
+func prependGSheetCDCBQFields(fields []BQFieldJSON) []BQFieldJSON {
+	cdcCols := []BQFieldJSON{
+		{
+			Name:        "_sc_ingested_at",
+			Type:        "TIMESTAMP",
+			Mode:        "REQUIRED",
+			Description: "System ingestion timestamp",
+		},
+		{
+			Name:        "_sc_sequence",
+			Type:        "INT64",
+			Mode:        "REQUIRED",
+			Description: "Monotonically increasing sequence number",
+		},
+		{
+			Name:        "_sc_event_id",
+			Type:        "STRING",
+			Mode:        "REQUIRED",
+			Description: "Unique event identifier",
+		},
+		{
+			Name:        "_op",
+			Type:        "STRING",
+			Mode:        "NULLABLE",
+			Description: "CDC operation (c=create, u=update, d=delete)",
+		},
+		{
+			Name:        "_sc_editor_email",
+			Type:        "STRING",
+			Mode:        "NULLABLE",
+			Description: "Google Drive last modifying user email (internal audit only)",
+		},
+	}
+
+	existing := make(map[string]bool, len(fields))
+	for _, f := range fields {
+		existing[strings.ToLower(strings.TrimSpace(f.Name))] = true
+	}
+
+	out := make([]BQFieldJSON, 0, len(cdcCols)+len(fields))
+	for _, c := range cdcCols {
+		if !existing[strings.ToLower(c.Name)] {
+			out = append(out, c)
+		}
+	}
+	out = append(out, fields...)
 	return out
 }
 
@@ -899,7 +1409,10 @@ func ProtoFieldsToBigQueryFields(fields []*hubv1.Field, opts SchemaOptions) ([]B
 	if err != nil {
 		return nil, err
 	}
-	if opts.IncludeDLTMetadata {
+	if opts.IncludeGSheetCDC {
+		out = prependGSheetCDCBQFields(out)
+	}
+	if opts.IncludeDLTMetadata || opts.IncludeGSheetCDC {
 		out = appendDLTMetadataBQFields(out)
 	}
 	return out, nil
@@ -1047,7 +1560,7 @@ func normalizeBQType(t string) string {
 		return "DATETIME"
 	case "GEOGRAPHY":
 		return "GEOGRAPHY"
-	case "NUMERIC":
+	case "NUMERIC", "DECIMAL":
 		return "NUMERIC"
 	case "BIGNUMERIC":
 		return "BIGNUMERIC"
@@ -1159,15 +1672,35 @@ func DiscoverLockDir(manifestPath, productSlug, explicitLockDir string) (string,
 	}
 	manifestDir = filepath.Clean(manifestDir)
 
-	var searchDirs []string
-	if productSlug != "" {
-		searchDirs = append(searchDirs,
-			filepath.Join(manifestDir, ".supercargo", "lock", productSlug),
-		)
+	effectiveSlug := strings.TrimSpace(productSlug)
+	if effectiveSlug == "" && manifestPath != "" {
+		if data, err := os.ReadFile(manifestPath); err == nil {
+			var raw map[string]any
+			if err := yaml.Unmarshal(data, &raw); err == nil {
+				metaMap, _ := raw["meta"].(map[string]any)
+				urn := stringFromAny(metaMap["urn"])
+				if urn == "" {
+					urn = stringFromAny(raw["urn"])
+				}
+				effectiveSlug = deriveAuthoringProductSlug(manifestPath, raw, metaMap, urn)
+			}
+		}
+		if effectiveSlug == "" {
+			effectiveSlug = deriveAuthoringProductSlug(manifestPath, nil, nil, "")
+		}
 	}
-	searchDirs = append(searchDirs,
-		filepath.Join(manifestDir, ".supercargo", "lock"),
-	)
+
+	slugCandidates := candidateSlugVariants(effectiveSlug)
+
+	var searchDirs []string
+	appendLevel := func(baseDir string) {
+		for _, slug := range slugCandidates {
+			searchDirs = append(searchDirs, filepath.Join(baseDir, ".supercargo", "lock", slug))
+		}
+		searchDirs = append(searchDirs, filepath.Join(baseDir, ".supercargo", "lock"))
+	}
+
+	appendLevel(manifestDir)
 
 	curr := manifestDir
 	for i := 0; i < 4; i++ {
@@ -1176,10 +1709,7 @@ func DiscoverLockDir(manifestPath, productSlug, explicitLockDir string) (string,
 			break
 		}
 		curr = parent
-		if productSlug != "" {
-			searchDirs = append(searchDirs, filepath.Join(curr, ".supercargo", "lock", productSlug))
-		}
-		searchDirs = append(searchDirs, filepath.Join(curr, ".supercargo", "lock"))
+		appendLevel(curr)
 	}
 
 	for _, cand := range searchDirs {
@@ -1190,6 +1720,25 @@ func DiscoverLockDir(manifestPath, productSlug, explicitLockDir string) (string,
 	}
 
 	return "", false, nil
+}
+
+func candidateSlugVariants(slug string) []string {
+	trimmed := strings.TrimSpace(slug)
+	if trimmed == "" {
+		return nil
+	}
+	seen := make(map[string]bool, 3)
+	out := make([]string, 0, 3)
+	add := func(s string) {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	add(trimmed)
+	add(toKebabCase(trimmed))
+	add(toSnakeCase(trimmed))
+	return out
 }
 
 type odpsOutputPort struct {
@@ -1829,6 +2378,7 @@ func LoadCompiledInputs(lockDir, productSlug string) (map[string]*CompiledInputP
 	}
 
 	schemaFiles := make(map[string]string)
+	slugVariants := candidateSlugVariants(productSlug)
 	if entries, err := os.ReadDir(schemasDir); err == nil {
 		for _, e := range entries {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".schema.json") {
@@ -1836,9 +2386,12 @@ func LoadCompiledInputs(lockDir, productSlug string) (map[string]*CompiledInputP
 			}
 			base := strings.TrimSuffix(e.Name(), ".schema.json")
 			recordName := base
-			prefix := fmt.Sprintf("%s_internal.", productSlug)
-			if strings.HasPrefix(base, prefix) {
-				recordName = strings.TrimPrefix(base, prefix)
+			for _, sv := range slugVariants {
+				prefix := fmt.Sprintf("%s_internal.", sv)
+				if strings.HasPrefix(base, prefix) {
+					recordName = strings.TrimPrefix(base, prefix)
+					break
+				}
 			}
 			sBytes, err := os.ReadFile(filepath.Join(schemasDir, e.Name()))
 			if err == nil {

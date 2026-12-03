@@ -5,6 +5,34 @@ locals {
     if(can(port.type) && port.type == "dlt") || (can(port.source) && startswith(port.source, "dlt://"))
   }
 
+  gsheet_input_ports = {
+    for k, v in local.dlt_input_ports : k => v
+    if startswith(lower(trimspace(try(v.source, ""))), "dlt://google_sheets")
+  }
+
+  dlt_primary_keys = {
+    for k, v in local.dlt_input_ports : k => (
+      try(v.primary_key, null) == null
+      ? ""
+      : (can(tolist(v.primary_key)) ? join(",", tolist(v.primary_key)) : try(tostring(v.primary_key), ""))
+    )
+  }
+
+  raw_gsheet_state_bucket  = lower(replace("${var.dlt_gsheet_state_bucket_prefix}${var.project_id}-${local.product_id}-dlt-state", "_", "-"))
+  gsheet_state_bucket_name = length(local.raw_gsheet_state_bucket) <= 63 ? local.raw_gsheet_state_bucket : "${substr(regexreplace(substr(local.raw_gsheet_state_bucket, 0, 56), "-+$", ""), 0, 56)}-${substr(md5(local.raw_gsheet_state_bucket), 0, 6)}"
+
+  gsheet_custom_invoker_bindings = {
+    for pair in flatten([
+      for port_key, _ in local.gsheet_input_ports : [
+        for member in toset(compact([for m in var.dlt_job_invoker_members : trimspace(m)])) : {
+          key      = "${port_key}::${member}"
+          port_key = port_key
+          member   = member
+        }
+      ]
+    ]) : pair.key => pair
+  }
+
   # AC-1: BigQuery dataset fallback targeting internal private dataset (#1219)
   dlt_bigquery_dataset = local.internal_dataset_id
 
@@ -47,7 +75,12 @@ resource "google_cloud_run_v2_job" "dlt_jobs" {
           "--source",
           each.value.source,
           "--contract-urn",
-          try(each.value.contract_urn, try(each.value.contract.urn, try(each.value.contract, each.key))),
+          coalesce(
+            try(each.value.contract_urn, "") != "" ? each.value.contract_urn : null,
+            try(each.value.contract.urn, "") != "" ? each.value.contract.urn : null,
+            can(tostring(each.value.contract)) && try(tostring(each.value.contract), "") != "" ? tostring(each.value.contract) : null,
+            "urn:supercargo:hub:contract:${local.product_id}-internal-${each.key}:v1"
+          ),
           "--product-urn",
           data.supercargo_data_product.this.urn,
           "--destination",
@@ -56,9 +89,9 @@ resource "google_cloud_run_v2_job" "dlt_jobs" {
           local.dlt_bigquery_dataset,
           "--pipeline-name",
           "dlt_${replace(local.product_id, "-", "_")}_${replace(each.key, "-", "_")}${var.name_suffix != "" ? "_${replace(var.name_suffix, "-", "_")}" : ""}",
-          can(regex("(sql_database|filesystem)", each.value.source)) ? ["--table", try(each.value.table, each.key)] : [],
+          can(regex("^(dlt://sql_database|dlt://filesystem|dlt://google_sheets)", lower(trimspace(try(each.value.source, ""))))) ? ["--table", try(each.value.table, "") != "" ? each.value.table : each.key] : [],
           try(each.value.cursor_field, "") != "" ? ["--cursor-field", each.value.cursor_field] : [],
-          try(each.value.primary_key, "") != "" ? ["--primary-key", each.value.primary_key] : [],
+          local.dlt_primary_keys[each.key] != "" ? ["--primary-key", local.dlt_primary_keys[each.key]] : [],
           try(each.value.write_disposition, "") != "" ? ["--write-disposition", each.value.write_disposition] : [],
           try(each.value.cold_start_window, "") != "" ? ["--cold-start-window", each.value.cold_start_window] : [],
           try(each.value.entrypoint, "") != "" ? ["--entrypoint", each.value.entrypoint] : [],
@@ -87,6 +120,14 @@ resource "google_cloud_run_v2_job" "dlt_jobs" {
         env {
           name  = "DESTINATION__BIGQUERY__LOCATION"
           value = var.region
+        }
+
+        dynamic "env" {
+          for_each = contains(keys(local.gsheet_input_ports), each.key) ? [each.key] : []
+          content {
+            name  = "SUPERCARGO_DLT_STATE_URI"
+            value = "gs://${google_storage_bucket.dlt_gsheet_state[0].name}/${each.key}/state.json"
+          }
         }
 
         dynamic "env" {
@@ -212,6 +253,55 @@ resource "google_secret_manager_secret_iam_member" "dlt_runner_secret_accessor" 
 
   depends_on = [
     google_service_account.dlt_runner,
+  ]
+}
+
+# AC-7: Bounded-versioned GCS state bucket for Google Sheets DLT incremental skip/CDC watermarks
+resource "google_storage_bucket" "dlt_gsheet_state" {
+  count                       = length(local.gsheet_input_ports) > 0 ? 1 : 0
+  name                        = local.gsheet_state_bucket_name
+  location                    = var.region
+  project                     = var.project_id
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+
+  versioning {
+    enabled = true
+  }
+
+  lifecycle_rule {
+    condition {
+      num_newer_versions = 5
+      with_state         = "ARCHIVED"
+    }
+    action {
+      type = "Delete"
+    }
+  }
+}
+
+resource "google_storage_bucket_iam_member" "dlt_runner_state_rw" {
+  count  = length(local.gsheet_input_ports) > 0 ? 1 : 0
+  bucket = google_storage_bucket.dlt_gsheet_state[0].name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${local.dlt_runner_sa_email}"
+
+  depends_on = [
+    google_service_account.dlt_runner,
+    google_storage_bucket.dlt_gsheet_state,
+  ]
+}
+
+resource "google_cloud_run_v2_job_iam_member" "gsheet_custom_invokers" {
+  for_each = local.gsheet_custom_invoker_bindings
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_job.dlt_jobs[each.value.port_key].name
+  role     = "roles/run.invoker"
+  member   = each.value.member
+
+  depends_on = [
+    google_cloud_run_v2_job.dlt_jobs,
   ]
 }
 
