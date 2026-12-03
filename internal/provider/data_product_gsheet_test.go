@@ -28,7 +28,7 @@ func TestSupercargoDataProduct_ProductSCYAML_And_GSheetLockDir(t *testing.T) {
 		t.Parallel()
 		tempDir := t.TempDir()
 		manifestPath := filepath.Join(tempDir, "finance-q4-royalty-overrides.product.sc.yaml")
-		require.NoError(t, os.WriteFile(manifestPath, []byte(`apiVersion: supercargo.io/v1
+		require.NoError(t, os.WriteFile(manifestPath, []byte(`apiVersion: supercargo.dev/v1
 kind: DataProduct
 slug: finance-q4-royalty-overrides
 meta:
