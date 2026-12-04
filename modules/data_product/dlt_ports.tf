@@ -62,8 +62,11 @@ resource "google_cloud_run_v2_job" "dlt_jobs" {
   location            = var.region
   project             = var.project_id
   deletion_protection = var.dlt_deletion_protection
+  labels              = local.finops_labels
 
   template {
+    labels = local.finops_labels
+
     template {
       service_account = local.dlt_runner_sa_email
       max_retries     = var.dlt_max_retries
@@ -264,6 +267,7 @@ resource "google_storage_bucket" "dlt_gsheet_state" {
   project                     = var.project_id
   uniform_bucket_level_access = true
   public_access_prevention    = "enforced"
+  labels                      = local.finops_labels
 
   versioning {
     enabled = true

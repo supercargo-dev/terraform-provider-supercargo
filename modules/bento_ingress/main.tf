@@ -52,6 +52,7 @@ locals {
 resource "google_secret_manager_secret" "bento_config" {
   project   = var.project_id
   secret_id = local.bento_config_secret_name
+  labels    = var.labels
 
   replication {
     auto {}
@@ -68,12 +69,14 @@ resource "google_pubsub_topic" "clean" {
   count   = var.clean_topic_name == "" ? 1 : 0
   project = var.project_id
   name    = local.clean_topic_name
+  labels  = var.labels
 }
 
 resource "google_pubsub_topic" "dlq" {
   count   = var.dlq_topic_name == "" ? 1 : 0
   project = var.project_id
   name    = local.dlq_topic_name
+  labels  = var.labels
 }
 
 resource "google_cloud_run_v2_service" "bento" {
@@ -82,6 +85,7 @@ resource "google_cloud_run_v2_service" "bento" {
   project             = var.project_id
   ingress             = local.ingress_traffic
   deletion_protection = var.deletion_protection
+  labels              = var.labels
 
   scaling {
     min_instance_count = 0
@@ -101,6 +105,7 @@ resource "google_cloud_run_v2_service" "bento" {
 
   template {
     service_account = local.service_account_email
+    labels          = var.labels
 
     scaling {
       min_instance_count = 0

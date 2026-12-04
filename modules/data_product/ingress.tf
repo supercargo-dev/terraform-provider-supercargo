@@ -23,12 +23,14 @@ resource "google_pubsub_topic" "managed_input" {
   for_each = local.managed_pubsub_ports
   project  = var.project_id
   name     = "${var.project_id}-${each.key}-topic"
+  labels   = local.finops_labels
 }
 
 // Push subscriptions forwarding messages from input topics to the Gateway
 resource "google_pubsub_subscription" "input_push" {
   for_each = local.pubsub_input_ports
   name     = "input-sub-${local.product_id}-${each.key}"
+  labels   = local.finops_labels
   topic = (
     each.value.source == "pubsub://managed"
     ? google_pubsub_topic.managed_input[each.key].id

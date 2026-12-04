@@ -1,3 +1,18 @@
+locals {
+  default_landing_bucket_name = trimspace(var.landing_bucket_name) != "" ? var.landing_bucket_name : "${var.project_id}-${trimspace(var.product_name) != "" ? var.product_name : var.domain_name}-landing"
+  effective_bucket_name       = var.create_landing_bucket ? google_storage_bucket.landing[0].name : var.bucket_name
+}
+
+resource "google_storage_bucket" "landing" {
+  count                       = var.create_landing_bucket ? 1 : 0
+  name                        = local.default_landing_bucket_name
+  project                     = var.project_id
+  location                    = var.region
+  uniform_bucket_level_access = true
+  force_destroy               = var.landing_bucket_force_destroy
+  labels                      = var.labels
+}
+
 resource "google_service_account" "loader_sa" {
   account_id   = "loader-${var.domain_name}"
   display_name = "Loader Service Account for ${var.domain_name}"
@@ -12,9 +27,11 @@ resource "google_cloud_run_v2_service" "loader" {
   ingress = var.ingress_type
 
   deletion_protection = false
+  labels              = var.labels
 
   template {
     service_account = google_service_account.loader_sa.email
+    labels          = var.labels
 
     scaling {
       min_instance_count = 0
@@ -82,15 +99,23 @@ resource "google_pubsub_topic_iam_member" "target_publisher" {
 }
 
 resource "google_storage_bucket_iam_member" "viewer" {
-  bucket = var.bucket_name
+  bucket = local.effective_bucket_name
   role   = "roles/storage.objectViewer"
   member = "serviceAccount:${google_service_account.loader_sa.email}"
+
+  lifecycle {
+    precondition {
+      condition     = var.create_landing_bucket || trimspace(var.bucket_name) != ""
+      error_message = "Either bucket_name must be non-empty or create_landing_bucket must be true."
+    }
+  }
 }
 
 // Trigger Mechanism
 resource "google_pubsub_topic" "trigger" {
   name    = "gcs-trigger-${var.domain_name}"
   project = var.project_id
+  labels  = var.labels
 }
 
 // Grant GCS permission to publish to trigger topic
@@ -106,10 +131,17 @@ resource "google_pubsub_topic_iam_member" "gcs_publisher" {
 }
 
 resource "google_storage_notification" "notification" {
-  bucket         = var.bucket_name
+  bucket         = local.effective_bucket_name
   payload_format = "JSON_API_V1"
   topic          = google_pubsub_topic.trigger.id
   event_types    = ["OBJECT_FINALIZE"]
+
+  lifecycle {
+    precondition {
+      condition     = var.create_landing_bucket || trimspace(var.bucket_name) != ""
+      error_message = "Either bucket_name must be non-empty or create_landing_bucket must be true."
+    }
+  }
 
   depends_on = [google_pubsub_topic_iam_member.gcs_publisher]
 }
@@ -153,6 +185,7 @@ resource "google_pubsub_subscription" "subscription" {
   name    = "loader-sub-${var.domain_name}"
   topic   = google_pubsub_topic.trigger.name
   project = var.project_id
+  labels  = var.labels
 
   message_retention_duration = "86400s"
   expiration_policy {

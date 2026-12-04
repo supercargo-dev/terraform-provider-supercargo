@@ -49,6 +49,10 @@ type supercargoDataProductDataSourceModel struct {
 	Outputs               types.Map           `tfsdk:"outputs"`
 	Inputs                types.Map           `tfsdk:"inputs"`
 	PAMEntitlements       types.Map           `tfsdk:"pam_entitlements"`
+	Domain                types.String        `tfsdk:"domain"`
+	CostCenter            types.String        `tfsdk:"cost_center"`
+	Team                  types.String        `tfsdk:"team"`
+	FinOpsLabels          types.Map           `tfsdk:"finops_labels"`
 }
 
 type supercargoOutputPortModel struct {
@@ -273,6 +277,25 @@ func (d *supercargoDataProductDataSource) Schema(ctx context.Context, req dataso
 				Optional:            true,
 				Computed:            true,
 			},
+			"domain": schema.StringAttribute{
+				MarkdownDescription: "Optional business domain override for canonical sc_domain FinOps attribution. Computed to the resolved RFC-1035 domain at plan time.",
+				Optional:            true,
+				Computed:            true,
+			},
+			"cost_center": schema.StringAttribute{
+				MarkdownDescription: "Optional organizational cost center override for canonical sc_cost_center FinOps attribution. Computed to the resolved RFC-1035 cost center at plan time (empty string when unset).",
+				Optional:            true,
+				Computed:            true,
+			},
+			"team": schema.StringAttribute{
+				MarkdownDescription: "Resolved canonical RFC-1035 owning team slug.",
+				Computed:            true,
+			},
+			"finops_labels": schema.MapAttribute{
+				MarkdownDescription: "Deterministic GCP RFC-1035 FinOps attribution labels compiled from manifest, sibling team metadata, and ODPS lockfile.",
+				ElementType:         types.StringType,
+				Computed:            true,
+			},
 			"internal_dataset_id": schema.StringAttribute{
 				MarkdownDescription: "BigQuery dataset ID for private internal landing tables.",
 				Computed:            true,
@@ -470,10 +493,10 @@ func (d *supercargoDataProductDataSource) Read(ctx context.Context, req datasour
 		localManifest, err = manifest.Load(manifestPath)
 		if err != nil {
 			if strings.Contains(strings.ToLower(err.Error()), "invalid sla tier") {
-				resp.Diagnostics.AddError("Invalid SLA Tier", err.Error())
+				resp.Diagnostics.AddError("Invalid SLA Tier", maskBearerTokens(err.Error()))
 				return
 			}
-			resp.Diagnostics.AddError("Error Loading Manifest", fmt.Sprintf("Failed to load manifest file %q: %s", manifestPath, err))
+			resp.Diagnostics.AddError("Error Loading Manifest", fmt.Sprintf("Failed to load manifest file %q: %s", manifestPath, maskBearerTokens(err.Error())))
 			return
 		}
 
@@ -900,6 +923,43 @@ func (d *supercargoDataProductDataSource) Read(ctx context.Context, req datasour
 		return
 	}
 	data.PAMEntitlements = pamVal
+
+	effectiveLockDir := ""
+	if foundLock && discoveredLockDir != "" {
+		effectiveLockDir = discoveredLockDir
+	}
+	domainOverride := ""
+	if !data.Domain.IsNull() && !data.Domain.IsUnknown() {
+		domainOverride = data.Domain.ValueString()
+	}
+	costCenterOverride := ""
+	if !data.CostCenter.IsNull() && !data.CostCenter.IsUnknown() {
+		costCenterOverride = data.CostCenter.ValueString()
+	}
+
+	finopsRes, err := manifest.ResolveFinOpsLabels(activeManifest, manifest.FinOpsResolveOptions{
+		ManifestPath:       manifestPath,
+		LockDir:            effectiveLockDir,
+		DomainOverride:     domainOverride,
+		CostCenterOverride: costCenterOverride,
+	})
+	if err != nil {
+		resp.Diagnostics.AddError(
+			"Invalid FinOps Attribution Labels",
+			fmt.Sprintf("Failed to compile FinOps attribution labels: %s", maskBearerTokens(err.Error())),
+		)
+		return
+	}
+
+	data.Domain = types.StringValue(finopsRes.Domain)
+	data.CostCenter = types.StringValue(finopsRes.CostCenter)
+	data.Team = types.StringValue(finopsRes.Team)
+	finopsLabelsVal, diags := types.MapValueFrom(ctx, types.StringType, finopsRes.Labels)
+	resp.Diagnostics.Append(diags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	data.FinOpsLabels = finopsLabelsVal
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }

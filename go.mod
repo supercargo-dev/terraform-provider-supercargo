@@ -8,7 +8,7 @@ require (
 	github.com/hashicorp/terraform-plugin-go v0.31.0
 	github.com/hashicorp/terraform-plugin-testing v1.16.0
 	github.com/stretchr/testify v1.12.1
-	github.com/supercargo-dev/core v0.0.0-20261126064914-1a3b6fcd69c0
+	github.com/supercargo-dev/core v0.0.0-20261203220812-cb4d39db4788
 	golang.org/x/oauth2 v0.38.0
 	google.golang.org/api v0.315.0
 	google.golang.org/grpc v1.85.0

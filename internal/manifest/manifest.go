@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 
 	hubv1 "github.com/supercargo-dev/core/gen/go/hub/v1"
 	"github.com/supercargo-dev/core/pkg/validation"
@@ -86,9 +88,10 @@ type ManifestExtras struct {
 
 var bearerTokenRegex = regexp.MustCompile(`(?i)\bbearer\s+[^\s"',;]+`)
 
-// ScrubBearerTokens redacts bearer credentials in diagnostic and error strings.
+// ScrubBearerTokens redacts bearer credentials and secret KV/private-key material in diagnostic and error strings.
 func ScrubBearerTokens(msg string) string {
-	return bearerTokenRegex.ReplaceAllString(msg, "Bearer [REDACTED]")
+	scrubbed := validation.ScrubFinOpsError(msg)
+	return bearerTokenRegex.ReplaceAllString(scrubbed, "Bearer [REDACTED]")
 }
 
 // ParseIngestionEngine parses and validates a BigQuery ingestion engine identifier,
@@ -502,16 +505,33 @@ func ParseSLATier(tierStr string) (hubv1.SLATier, bool) {
 	}
 
 	switch s {
-	case "GOLD", "TIER_1", "TIER1", "1", "MISSION_CRITICAL", "MISSION-CRITICAL":
+	case "GOLD", "TIER_1", "TIER-1", "TIER1", "1", "MISSION_CRITICAL", "MISSION-CRITICAL":
 		return hubv1.SLATier_SLA_TIER_1_MISSION_CRITICAL, true
-	case "SILVER", "TIER_2", "TIER2", "2", "IMPORTANT":
+	case "SILVER", "TIER_2", "TIER-2", "TIER2", "2", "IMPORTANT":
 		return hubv1.SLATier_SLA_TIER_2_IMPORTANT, true
-	case "BRONZE", "TIER_3", "TIER3", "3", "BEST_EFFORT", "BEST-EFFORT":
+	case "BRONZE", "TIER_3", "TIER-3", "TIER3", "3", "BEST_EFFORT", "BEST-EFFORT":
 		return hubv1.SLATier_SLA_TIER_3_BEST_EFFORT, true
+	case "TIER_4", "TIER-4", "TIER4", "4", "NON_CRITICAL", "NON-CRITICAL":
+		return hubv1.SLATier_SLA_TIER_4_NON_CRITICAL, true
 	case "UNSPECIFIED", "0":
 		return hubv1.SLATier_SLA_TIER_UNSPECIFIED, true
 	default:
 		return hubv1.SLATier_SLA_TIER_UNSPECIFIED, false
+	}
+}
+
+func normalizeArchetypeEnumString(raw string) (string, bool) {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "PRODUCT_ARCHETYPE_SOURCE_ALIGNED", "SOURCE_ALIGNED", "SADP", "SOURCE":
+		return hubv1.ProductArchetype_PRODUCT_ARCHETYPE_SOURCE_ALIGNED.String(), true
+	case "PRODUCT_ARCHETYPE_INTERMEDIATE", "INTERMEDIATE", "IDP", "AGGREGATE":
+		return hubv1.ProductArchetype_PRODUCT_ARCHETYPE_INTERMEDIATE.String(), true
+	case "PRODUCT_ARCHETYPE_CONSUMER_ALIGNED", "CONSUMER_ALIGNED", "CADP", "CONSUMER":
+		return hubv1.ProductArchetype_PRODUCT_ARCHETYPE_CONSUMER_ALIGNED.String(), true
+	case "PRODUCT_ARCHETYPE_UNSPECIFIED", "UNSPECIFIED":
+		return hubv1.ProductArchetype_PRODUCT_ARCHETYPE_UNSPECIFIED.String(), true
+	default:
+		return "", false
 	}
 }
 
@@ -529,6 +549,25 @@ func Load(path string) (*hubv1.ProductManifest, error) {
 	}
 
 	normalizeAuthoringProductManifest(path, raw)
+
+	// Prefer meta.archetype over top-level archetype and normalize shorthand forms (e.g. sadp/idp/cadp)
+	// so protojson.Unmarshal populates ProductMeta.Archetype cleanly.
+	topArchetype := stringFromAny(raw["archetype"])
+	if metaRaw, ok := raw["meta"].(map[string]any); ok && metaRaw != nil {
+		archCandidate := stringFromAny(metaRaw["archetype"])
+		if archCandidate == "" {
+			archCandidate = topArchetype
+		}
+		if archCandidate != "" {
+			if normArch, ok := normalizeArchetypeEnumString(archCandidate); ok {
+				metaRaw["archetype"] = normArch
+			}
+		}
+	} else if topArchetype != "" {
+		if normArch, ok := normalizeArchetypeEnumString(topArchetype); ok {
+			raw["meta"] = map[string]any{"archetype": normArch}
+		}
+	}
 
 	if slaRaw, ok := raw["sla"].(map[string]any); ok {
 		if tierVal, ok := slaRaw["tier"].(string); ok && tierVal != "" {
@@ -1630,18 +1669,182 @@ type CompiledInputPort struct {
 	SchemaJSON string `json:"schema_json"`
 }
 
-var createViewRegex = regexp.MustCompile(`(?is)^\s*CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+.*?\s+AS\s+(.*)$`)
+var createViewHeaderRegex = regexp.MustCompile(`(?is)^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:MATERIALIZED\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?`)
 
-// ExtractViewQuery extracts the pure query body from a CREATE [OR REPLACE] VIEW DDL statement.
+func isSQLIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
+}
+
+func skipViewTargetIdentifier(sql string, pos int) int {
+	n := len(sql)
+	for pos < n {
+		for pos < n && unicode.IsSpace(rune(sql[pos])) {
+			pos++
+		}
+		if pos >= n {
+			return pos
+		}
+		switch sql[pos] {
+		case '`':
+			pos++
+			for pos < n && sql[pos] != '`' {
+				pos++
+			}
+			if pos < n {
+				pos++
+			}
+		case '"':
+			pos++
+			for pos < n {
+				if sql[pos] == '"' {
+					if pos+1 < n && sql[pos+1] == '"' {
+						pos += 2
+						continue
+					}
+					pos++
+					break
+				}
+				pos++
+			}
+		default:
+			if !isSQLIdentByte(sql[pos]) && sql[pos] != '-' {
+				return pos
+			}
+			for pos < n && (isSQLIdentByte(sql[pos]) || sql[pos] == '-') {
+				pos++
+			}
+		}
+		for pos < n && unicode.IsSpace(rune(sql[pos])) {
+			pos++
+		}
+		if pos < n && sql[pos] == '.' {
+			pos++
+			continue
+		}
+		break
+	}
+	return pos
+}
+
+// ExtractViewQuery extracts the pure query body from a CREATE [OR REPLACE] VIEW DDL statement,
+// scanning balanced OPTIONS(...) blocks while respecting SQL string literals, quoted identifiers, and comments.
 func ExtractViewQuery(viewSQL string) string {
 	trimmed := strings.TrimSpace(viewSQL)
-	if strings.HasPrefix(strings.ToUpper(trimmed), "SELECT") || strings.HasPrefix(strings.ToUpper(trimmed), "WITH") {
+	if trimmed == "" {
+		return ""
+	}
+	upper := strings.ToUpper(trimmed)
+	if strings.HasPrefix(upper, "SELECT") && (len(upper) == len("SELECT") || !isSQLIdentByte(upper[len("SELECT")])) {
+		return strings.TrimRight(trimmed, "; \t\r\n")
+	}
+	if strings.HasPrefix(upper, "WITH") && (len(upper) == len("WITH") || !isSQLIdentByte(upper[len("WITH")])) {
 		return strings.TrimRight(trimmed, "; \t\r\n")
 	}
 
-	matches := createViewRegex.FindStringSubmatch(trimmed)
-	if len(matches) > 1 {
-		return strings.TrimRight(strings.TrimSpace(matches[1]), "; \t\r\n")
+	loc := createViewHeaderRegex.FindStringIndex(trimmed)
+	if loc == nil {
+		return strings.TrimRight(trimmed, "; \t\r\n")
+	}
+
+	pos := skipViewTargetIdentifier(trimmed, loc[1])
+	n := len(trimmed)
+	parenDepth := 0
+	inSingle := false
+	inDouble := false
+	inBacktick := false
+	inLineComment := false
+	inBlockComment := false
+
+	for i := pos; i < n; i++ {
+		ch := trimmed[i]
+		if inLineComment {
+			if ch == '\n' {
+				inLineComment = false
+			}
+			continue
+		}
+		if inBlockComment {
+			if ch == '*' && i+1 < n && trimmed[i+1] == '/' {
+				inBlockComment = false
+				i++
+			}
+			continue
+		}
+		if inSingle {
+			if ch == '\\' && i+1 < n {
+				i++
+				continue
+			}
+			if ch == '\'' {
+				if i+1 < n && trimmed[i+1] == '\'' {
+					i++
+					continue
+				}
+				inSingle = false
+			}
+			continue
+		}
+		if inDouble {
+			if ch == '\\' && i+1 < n {
+				i++
+				continue
+			}
+			if ch == '"' {
+				if i+1 < n && trimmed[i+1] == '"' {
+					i++
+					continue
+				}
+				inDouble = false
+			}
+			continue
+		}
+		if inBacktick {
+			if ch == '`' {
+				inBacktick = false
+			}
+			continue
+		}
+
+		if ch == '-' && i+1 < n && trimmed[i+1] == '-' {
+			inLineComment = true
+			i++
+			continue
+		}
+		if ch == '/' && i+1 < n && trimmed[i+1] == '*' {
+			inBlockComment = true
+			i++
+			continue
+		}
+		if ch == '\'' {
+			inSingle = true
+			continue
+		}
+		if ch == '"' {
+			inDouble = true
+			continue
+		}
+		if ch == '`' {
+			inBacktick = true
+			continue
+		}
+		if ch == '(' {
+			parenDepth++
+			continue
+		}
+		if ch == ')' {
+			if parenDepth > 0 {
+				parenDepth--
+			}
+			continue
+		}
+
+		if parenDepth == 0 && (ch == 'A' || ch == 'a') && i+2 <= n && strings.EqualFold(trimmed[i:i+2], "AS") {
+			prevOK := i == pos || !isSQLIdentByte(trimmed[i-1])
+			nextOK := i+2 < n && (unicode.IsSpace(rune(trimmed[i+2])) || trimmed[i+2] == '(' || (trimmed[i+2] == '/' && i+3 < n && trimmed[i+3] == '*'))
+			if prevOK && nextOK {
+				return strings.TrimRight(strings.TrimSpace(trimmed[i+2:]), "; \t\r\n")
+			}
+		}
 	}
 
 	return strings.TrimRight(trimmed, "; \t\r\n")
@@ -2494,4 +2697,679 @@ func LoadCompiledInputs(lockDir, productSlug string) (map[string]*CompiledInputP
 	}
 
 	return inputs, nil
+}
+
+// FinOpsResolveOptions configures FinOps label compilation from a product manifest,
+// optional ODPS lockfile, sibling workspace team definitions, and Terraform overrides.
+type FinOpsResolveOptions struct {
+	ManifestPath       string
+	LockDir            string
+	DomainOverride     string
+	CostCenterOverride string
+}
+
+// ResolvedFinOps contains deterministic GCP RFC-1035 FinOps attribution labels and resolved fields.
+type ResolvedFinOps struct {
+	Product    string
+	Team       string
+	Domain     string
+	CostCenter string
+	Archetype  string
+	SLATier    string
+	Labels     map[string]string
+	Warnings   []validation.FinOpsDiagnostic
+}
+
+type rawManifestFinOpsDoc struct {
+	Slug      string `yaml:"slug"`
+	URN       string `yaml:"urn"`
+	Archetype string `yaml:"archetype"`
+	Owner     struct {
+		TeamName string `yaml:"team_name"`
+	} `yaml:"owner"`
+	Meta struct {
+		URN       string            `yaml:"urn"`
+		Name      string            `yaml:"name"`
+		Domain    string            `yaml:"domain"`
+		Archetype string            `yaml:"archetype"`
+		Labels    map[string]string `yaml:"labels"`
+		Owner     struct {
+			TeamName string `yaml:"team_name"`
+		} `yaml:"owner"`
+		FinOps *struct {
+			CostCenter string            `yaml:"cost_center"`
+			Domain     string            `yaml:"domain"`
+			Labels     map[string]string `yaml:"labels"`
+		} `yaml:"finops"`
+	} `yaml:"meta"`
+	SLA struct {
+		Tier string `yaml:"tier"`
+	} `yaml:"sla"`
+}
+
+type odpsFinOpsDoc struct {
+	ID   string `yaml:"id"`
+	Info struct {
+		OwnerTeam string            `yaml:"ownerTeam"`
+		Archetype string            `yaml:"archetype"`
+		Domain    string            `yaml:"domain"`
+		Labels    map[string]string `yaml:"labels"`
+	} `yaml:"info"`
+	SLA struct {
+		Tier string `yaml:"tier"`
+	} `yaml:"sla"`
+	Team struct {
+		Name     string            `yaml:"name"`
+		Metadata map[string]string `yaml:"metadata"`
+	} `yaml:"team"`
+	CustomProperties []struct {
+		Property string    `yaml:"property"`
+		Value    yaml.Node `yaml:"value"`
+	} `yaml:"customProperties"`
+}
+
+type odpsFinOpsExtValue struct {
+	Domain     string            `yaml:"domain"`
+	CostCenter string            `yaml:"cost_center"`
+	Labels     map[string]string `yaml:"labels"`
+}
+
+var odpsCanonicalSkippedLabels = map[string]bool{
+	"sc_product":             true,
+	"sc_team":                true,
+	"sc_domain":              true,
+	"sc_archetype":           true,
+	"sc_sla_tier":            true,
+	"sc_cost_center":         true,
+	"supercargo-source-name": true,
+	"supercargo_source_name": true,
+	"sc_ca_blast_radius":     true,
+	"sc_ce_dependencies":     true,
+}
+
+func cloneStringMap(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string]string, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func readODPSFinOps(lockDir string) (*odpsFinOpsDoc, *odpsFinOpsExtValue, bool, error) {
+	if strings.TrimSpace(lockDir) == "" {
+		return nil, nil, false, nil
+	}
+	absLock, err := filepath.Abs(lockDir)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("resolving lock dir %q: %s", ScrubBearerTokens(lockDir), ScrubBearerTokens(err.Error()))
+	}
+	realLock := absLock
+	if evalLock, err := filepath.EvalSymlinks(absLock); err == nil {
+		realLock = evalLock
+	}
+
+	odpsPath := filepath.Join(absLock, "dataproduct.odps.yaml")
+	if _, err := os.Lstat(odpsPath); err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil, false, nil
+		}
+		return nil, nil, false, fmt.Errorf("stat ODPS lockfile %q: %s", ScrubBearerTokens(odpsPath), ScrubBearerTokens(err.Error()))
+	}
+
+	realODPS, err := filepath.EvalSymlinks(odpsPath)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("resolving ODPS lockfile %q: %s", ScrubBearerTokens(odpsPath), ScrubBearerTokens(err.Error()))
+	}
+	rel, err := filepath.Rel(realLock, realODPS)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return nil, nil, false, fmt.Errorf("[E_LOCKFILE_PATH_TRAVERSAL] ODPS lockfile %q escapes lock directory %q", ScrubBearerTokens(odpsPath), ScrubBearerTokens(realLock))
+	}
+
+	data, err := os.ReadFile(realODPS)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("reading ODPS lockfile %q: %s", ScrubBearerTokens(odpsPath), ScrubBearerTokens(err.Error()))
+	}
+
+	var doc odpsFinOpsDoc
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, nil, false, fmt.Errorf("parsing ODPS lockfile %q: %s", ScrubBearerTokens(odpsPath), ScrubBearerTokens(err.Error()))
+	}
+
+	var ext *odpsFinOpsExtValue
+	for _, prop := range doc.CustomProperties {
+		if prop.Property == "x-sc-finops" && prop.Value.Kind != 0 {
+			var parsed odpsFinOpsExtValue
+			if err := prop.Value.Decode(&parsed); err != nil {
+				return nil, nil, false, fmt.Errorf("parsing x-sc-finops in %q: %s", ScrubBearerTokens(odpsPath), ScrubBearerTokens(err.Error()))
+			}
+			ext = &parsed
+			break
+		}
+	}
+
+	return &doc, ext, true, nil
+}
+
+func hasWorkspaceMarker(dir string) bool {
+	for _, marker := range []string{"supercargo.workspace.yaml", "supercargo.workspace.yml", ".git"} {
+		if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+type discoveredTeamDoc struct {
+	Name     string            `yaml:"name"`
+	Metadata map[string]string `yaml:"metadata"`
+}
+
+func findWorkspaceRoot(manifestDir string) string {
+	absDir, err := filepath.Abs(manifestDir)
+	if err != nil {
+		return manifestDir
+	}
+	curr := absDir
+	if info, err := os.Stat(curr); err == nil && !info.IsDir() {
+		curr = filepath.Dir(curr)
+	}
+	for {
+		if hasWorkspaceMarker(curr) {
+			return curr
+		}
+		parent := filepath.Dir(curr)
+		if parent == curr {
+			break
+		}
+		curr = parent
+	}
+	return absDir
+}
+
+func discoverTeamsInRoot(rootDir string) (map[string]*discoveredTeamDoc, error) {
+	teams := make(map[string]*discoveredTeamDoc)
+	if strings.TrimSpace(rootDir) == "" {
+		return teams, nil
+	}
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolving absolute root %q: %s", ScrubBearerTokens(rootDir), ScrubBearerTokens(err.Error()))
+	}
+	realRoot := absRoot
+	if evalRoot, err := filepath.EvalSymlinks(absRoot); err == nil {
+		realRoot = evalRoot
+	}
+
+	checkContained := func(candidate string) (string, error) {
+		realPath, err := filepath.EvalSymlinks(candidate)
+		if err != nil {
+			return "", fmt.Errorf("resolving team path %q: %s", ScrubBearerTokens(candidate), ScrubBearerTokens(err.Error()))
+		}
+		rel, err := filepath.Rel(realRoot, realPath)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return "", fmt.Errorf("[E_TEAM_PATH_TRAVERSAL] team file %q escapes workspace root %q", ScrubBearerTokens(candidate), ScrubBearerTokens(realRoot))
+		}
+		return realPath, nil
+	}
+
+	teamsSubdir := filepath.Join(absRoot, "teams")
+	if linfo, err := os.Lstat(teamsSubdir); err == nil && linfo.Mode()&os.ModeSymlink != 0 {
+		if _, err := checkContained(teamsSubdir); err != nil {
+			return nil, err
+		}
+	}
+
+	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if name != "." && name != ".." && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
+		parentBase := filepath.Base(filepath.Dir(path))
+		isInTeamsDir := parentBase == "teams" && (strings.HasSuffix(name, ".yaml") || strings.HasSuffix(name, ".yml"))
+		isTeamSuffix := strings.HasSuffix(name, ".team.yaml") || strings.HasSuffix(name, ".team.yml") ||
+			strings.HasSuffix(name, ".team.sc.yaml") || strings.HasSuffix(name, ".team.sc.yml")
+		if !isInTeamsDir && !isTeamSuffix {
+			return nil
+		}
+
+		realPath, err := checkContained(path)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(realPath)
+		if err != nil {
+			return fmt.Errorf("reading team file %q: %s", ScrubBearerTokens(path), ScrubBearerTokens(err.Error()))
+		}
+		var doc discoveredTeamDoc
+		if err := yaml.Unmarshal(data, &doc); err != nil {
+			return fmt.Errorf("parsing team file %q: %s", ScrubBearerTokens(path), ScrubBearerTokens(err.Error()))
+		}
+		teamName := strings.TrimSpace(doc.Name)
+		if teamName == "" {
+			return fmt.Errorf("[ERR_INVALID_ARGUMENT] team file %q is missing required 'name' field", ScrubBearerTokens(path))
+		}
+		doc.Name = teamName
+		teams[teamName] = &doc
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return teams, nil
+}
+
+func lookupDiscoveredTeam(teams map[string]*discoveredTeamDoc, ownerTeam string) *discoveredTeamDoc {
+	trimmed := strings.TrimSpace(ownerTeam)
+	if len(teams) == 0 || trimmed == "" {
+		return nil
+	}
+	if t, ok := teams[trimmed]; ok && t != nil {
+		return t
+	}
+	keys := make([]string, 0, len(teams))
+	for k := range teams {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if strings.EqualFold(strings.TrimSpace(k), trimmed) && teams[k] != nil {
+			return teams[k]
+		}
+	}
+	for _, k := range keys {
+		if t := teams[k]; t != nil && strings.EqualFold(strings.TrimSpace(t.Name), trimmed) {
+			return t
+		}
+	}
+	return nil
+}
+
+func isSystemTempOrRootDir(dir string) bool {
+	clean := filepath.Clean(dir)
+	if clean == "/" || clean == "." {
+		return true
+	}
+	if eval, err := filepath.EvalSymlinks(clean); err == nil {
+		clean = eval
+	}
+	tmp := filepath.Clean(os.TempDir())
+	if evalTmp, err := filepath.EvalSymlinks(tmp); err == nil {
+		tmp = evalTmp
+	}
+	return clean == tmp || clean == "/tmp" || clean == "/private/tmp" || clean == "/var" || clean == "/private/var"
+}
+
+func isTeamFileName(name string) bool {
+	return strings.HasSuffix(name, ".team.yaml") || strings.HasSuffix(name, ".team.yml") ||
+		strings.HasSuffix(name, ".team.sc.yaml") || strings.HasSuffix(name, ".team.sc.yml")
+}
+
+func loadContainedTeamFile(realRoot, candidate string) (*discoveredTeamDoc, error) {
+	realPath, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return nil, fmt.Errorf("resolving team path %q: %s", ScrubBearerTokens(candidate), ScrubBearerTokens(err.Error()))
+	}
+	rel, err := filepath.Rel(realRoot, realPath)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return nil, fmt.Errorf("[E_TEAM_PATH_TRAVERSAL] team file %q escapes workspace root %q", ScrubBearerTokens(candidate), ScrubBearerTokens(realRoot))
+	}
+	data, err := os.ReadFile(realPath)
+	if err != nil {
+		return nil, fmt.Errorf("reading team file %q: %s", ScrubBearerTokens(candidate), ScrubBearerTokens(err.Error()))
+	}
+	var doc discoveredTeamDoc
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("parsing team file %q: %s", ScrubBearerTokens(candidate), ScrubBearerTokens(err.Error()))
+	}
+	teamName := strings.TrimSpace(doc.Name)
+	if teamName == "" {
+		return nil, fmt.Errorf("[ERR_INVALID_ARGUMENT] team file %q is missing required 'name' field", ScrubBearerTokens(candidate))
+	}
+	doc.Name = teamName
+	return &doc, nil
+}
+
+// discoverTeamsShallow scans only rootDir/teams/*.y(a)ml and rootDir/*.team(.sc).y(a)ml without recursing
+// into unrelated sibling directories, enforcing RC-01 symlink containment against rootDir.
+func discoverTeamsShallow(rootDir string) (map[string]*discoveredTeamDoc, error) {
+	teams := make(map[string]*discoveredTeamDoc)
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolving absolute root %q: %s", ScrubBearerTokens(rootDir), ScrubBearerTokens(err.Error()))
+	}
+	realRoot := absRoot
+	if evalRoot, err := filepath.EvalSymlinks(absRoot); err == nil {
+		realRoot = evalRoot
+	}
+
+	if entries, err := os.ReadDir(absRoot); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() || !isTeamFileName(entry.Name()) {
+				continue
+			}
+			doc, err := loadContainedTeamFile(realRoot, filepath.Join(absRoot, entry.Name()))
+			if err != nil {
+				return nil, err
+			}
+			teams[doc.Name] = doc
+		}
+	}
+
+	teamsSubdir := filepath.Join(absRoot, "teams")
+	if linfo, err := os.Lstat(teamsSubdir); err == nil {
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			realSub, evalErr := filepath.EvalSymlinks(teamsSubdir)
+			if evalErr != nil {
+				return nil, fmt.Errorf("resolving team path %q: %s", ScrubBearerTokens(teamsSubdir), ScrubBearerTokens(evalErr.Error()))
+			}
+			rel, relErr := filepath.Rel(realRoot, realSub)
+			if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+				return nil, fmt.Errorf("[E_TEAM_PATH_TRAVERSAL] team file %q escapes workspace root %q", ScrubBearerTokens(teamsSubdir), ScrubBearerTokens(realRoot))
+			}
+		}
+		if entries, err := os.ReadDir(teamsSubdir); err == nil {
+			for _, entry := range entries {
+				if entry.IsDir() {
+					continue
+				}
+				name := entry.Name()
+				if !strings.HasSuffix(name, ".yaml") && !strings.HasSuffix(name, ".yml") {
+					continue
+				}
+				doc, err := loadContainedTeamFile(realRoot, filepath.Join(teamsSubdir, name))
+				if err != nil {
+					return nil, err
+				}
+				teams[doc.Name] = doc
+			}
+		}
+	}
+
+	return teams, nil
+}
+
+func discoverTeamMetadataFallback(manifestPath, teamSlug string) (map[string]string, error) {
+	if strings.TrimSpace(manifestPath) == "" || strings.TrimSpace(teamSlug) == "" {
+		return nil, nil
+	}
+	manifestDir := filepath.Dir(manifestPath)
+	wsRoot := findWorkspaceRoot(manifestDir)
+	teams, err := discoverTeamsInRoot(wsRoot)
+	if err != nil {
+		return nil, errors.New(ScrubBearerTokens(err.Error()))
+	}
+	if t := lookupDiscoveredTeam(teams, teamSlug); t != nil {
+		return validation.SanitizeTeamMetadata(t.Metadata), nil
+	}
+
+	// If no explicit workspace marker was found by findWorkspaceRoot, check up to 3 ancestor levels
+	// (stopping before system temp / root directories) for a sibling teams/ or *.team*.yaml layout.
+	if !hasWorkspaceMarker(wsRoot) {
+		curr := wsRoot
+		for i := 0; i < 3; i++ {
+			parent := filepath.Dir(curr)
+			if parent == curr || isSystemTempOrRootDir(parent) {
+				break
+			}
+			curr = parent
+			ancTeams, ancErr := discoverTeamsShallow(curr)
+			if ancErr != nil {
+				return nil, errors.New(ScrubBearerTokens(ancErr.Error()))
+			}
+			if t := lookupDiscoveredTeam(ancTeams, teamSlug); t != nil {
+				return validation.SanitizeTeamMetadata(t.Metadata), nil
+			}
+			if hasWorkspaceMarker(curr) {
+				break
+			}
+		}
+	}
+
+	return nil, nil
+}
+
+// ResolveFinOpsLabels compiles canonical GCP RFC-1035 FinOps attribution labels from a ProductManifest,
+// optional raw YAML manifest, compiled ODPS lockfile, sibling workspace team YAML files, and HCL overrides.
+func ResolveFinOpsLabels(m *hubv1.ProductManifest, opts FinOpsResolveOptions) (ResolvedFinOps, error) {
+	var rawDoc rawManifestFinOpsDoc
+	hasRaw := false
+	if strings.TrimSpace(opts.ManifestPath) != "" {
+		if data, err := os.ReadFile(opts.ManifestPath); err == nil {
+			if err := yaml.Unmarshal(data, &rawDoc); err == nil {
+				hasRaw = true
+			}
+		}
+	}
+
+	var productSlug, teamSlug, domain, finopsDomain, costCenter, archetype, slaTier string
+	var manifestLabels, customFinOpsLabels map[string]string
+
+	if hasRaw {
+		productSlug = strings.TrimSpace(rawDoc.Slug)
+		if productSlug == "" {
+			urn := strings.TrimSpace(rawDoc.Meta.URN)
+			if urn == "" {
+				urn = strings.TrimSpace(rawDoc.URN)
+			}
+			if urn != "" {
+				productSlug = ExtractProductSlugFromURN(urn)
+			}
+		}
+		if productSlug == "" {
+			productSlug = deriveAuthoringProductSlug(opts.ManifestPath, map[string]any{}, map[string]any{"name": rawDoc.Meta.Name}, "")
+		}
+		teamSlug = strings.TrimSpace(rawDoc.Meta.Owner.TeamName)
+		if teamSlug == "" {
+			teamSlug = strings.TrimSpace(rawDoc.Owner.TeamName)
+		}
+		domain = strings.TrimSpace(rawDoc.Meta.Domain)
+		// Prefer meta.archetype over top-level archetype.
+		archetype = strings.TrimSpace(rawDoc.Meta.Archetype)
+		if archetype == "" {
+			archetype = strings.TrimSpace(rawDoc.Archetype)
+		}
+		slaTier = strings.TrimSpace(rawDoc.SLA.Tier)
+		manifestLabels = cloneStringMap(rawDoc.Meta.Labels)
+		if rawDoc.Meta.FinOps != nil {
+			finopsDomain = strings.TrimSpace(rawDoc.Meta.FinOps.Domain)
+			costCenter = strings.TrimSpace(rawDoc.Meta.FinOps.CostCenter)
+			customFinOpsLabels = cloneStringMap(rawDoc.Meta.FinOps.Labels)
+		}
+	}
+
+	if m != nil {
+		if m.Meta != nil {
+			if productSlug == "" && strings.TrimSpace(m.Meta.Urn) != "" {
+				productSlug = ExtractProductSlugFromURN(m.Meta.Urn)
+			}
+			if teamSlug == "" && m.Meta.Owner != nil {
+				teamSlug = strings.TrimSpace(m.Meta.Owner.TeamName)
+			}
+			if domain == "" {
+				domain = strings.TrimSpace(m.Meta.Domain)
+			}
+			if m.Meta.Archetype != hubv1.ProductArchetype_PRODUCT_ARCHETYPE_UNSPECIFIED {
+				archetype = m.Meta.Archetype.String()
+			}
+			if len(m.Meta.Labels) > 0 {
+				if manifestLabels == nil {
+					manifestLabels = make(map[string]string, len(m.Meta.Labels))
+				}
+				for k, v := range m.Meta.Labels {
+					manifestLabels[k] = v
+				}
+			}
+			if m.Meta.Finops != nil {
+				if finopsDomain == "" {
+					finopsDomain = strings.TrimSpace(m.Meta.Finops.Domain)
+				}
+				if costCenter == "" {
+					costCenter = strings.TrimSpace(m.Meta.Finops.CostCenter)
+				}
+				if len(m.Meta.Finops.Labels) > 0 {
+					if customFinOpsLabels == nil {
+						customFinOpsLabels = make(map[string]string, len(m.Meta.Finops.Labels))
+					}
+					for k, v := range m.Meta.Finops.Labels {
+						customFinOpsLabels[k] = v
+					}
+				}
+			}
+		}
+		if m.Sla != nil && m.Sla.Tier != hubv1.SLATier_SLA_TIER_UNSPECIFIED {
+			slaTier = m.Sla.Tier.String()
+		}
+	}
+
+	effectiveLockDir := strings.TrimSpace(opts.LockDir)
+	if effectiveLockDir == "" && strings.TrimSpace(opts.ManifestPath) != "" {
+		if discovered, found, _ := DiscoverLockDir(opts.ManifestPath, productSlug, ""); found {
+			effectiveLockDir = discovered
+		}
+	}
+
+	var teamMeta map[string]string
+	odpsDoc, odpsExt, odpsFound, err := readODPSFinOps(effectiveLockDir)
+	if err != nil {
+		return ResolvedFinOps{}, err
+	}
+	if odpsFound && odpsDoc != nil {
+		if productSlug == "" && strings.TrimSpace(odpsDoc.ID) != "" {
+			productSlug = ExtractProductSlugFromURN(odpsDoc.ID)
+		}
+		if teamSlug == "" {
+			teamSlug = strings.TrimSpace(odpsDoc.Team.Name)
+			if teamSlug == "" {
+				teamSlug = strings.TrimSpace(odpsDoc.Info.OwnerTeam)
+			}
+		}
+		if archetype == "" {
+			archetype = strings.TrimSpace(odpsDoc.Info.Archetype)
+		}
+		if slaTier == "" {
+			slaTier = strings.TrimSpace(odpsDoc.SLA.Tier)
+		}
+		teamMeta = validation.SanitizeTeamMetadata(odpsDoc.Team.Metadata)
+
+		odpsDomain := strings.TrimSpace(odpsDoc.Info.Domain)
+		if odpsExt != nil && strings.TrimSpace(odpsExt.Domain) != "" {
+			odpsDomain = strings.TrimSpace(odpsExt.Domain)
+		}
+		if odpsDomain != "" && !strings.EqualFold(odpsDomain, "unspecified") {
+			if teamMeta == nil {
+				teamMeta = make(map[string]string, 2)
+			}
+			if strings.TrimSpace(teamMeta["domain"]) == "" {
+				teamMeta["domain"] = odpsDomain
+			}
+		}
+
+		var odpsCC string
+		if odpsExt != nil {
+			odpsCC = strings.TrimSpace(odpsExt.CostCenter)
+		}
+		if odpsCC == "" && odpsExt != nil {
+			odpsCC = strings.TrimSpace(odpsExt.Labels["sc_cost_center"])
+		}
+		if odpsCC == "" {
+			odpsCC = strings.TrimSpace(odpsDoc.Info.Labels["sc_cost_center"])
+		}
+		if odpsCC != "" {
+			if teamMeta == nil {
+				teamMeta = make(map[string]string, 2)
+			}
+			if strings.TrimSpace(teamMeta["cost_center"]) == "" {
+				teamMeta["cost_center"] = odpsCC
+			}
+		}
+
+		mergeODPSCustomLabels := func(src map[string]string) {
+			if len(src) == 0 {
+				return
+			}
+			for k, v := range src {
+				lowerK := strings.ToLower(strings.TrimSpace(k))
+				if odpsCanonicalSkippedLabels[lowerK] {
+					continue
+				}
+				if customFinOpsLabels == nil {
+					customFinOpsLabels = make(map[string]string, len(src))
+				}
+				if _, exists := customFinOpsLabels[k]; !exists {
+					customFinOpsLabels[k] = v
+				}
+			}
+		}
+		if odpsExt != nil {
+			mergeODPSCustomLabels(odpsExt.Labels)
+		}
+		mergeODPSCustomLabels(odpsDoc.Info.Labels)
+	}
+
+	// Pre-build team discovery fallback (RC-04 / RC-01) when ODPS is absent or lacks team metadata.
+	if strings.TrimSpace(opts.ManifestPath) != "" && teamSlug != "" &&
+		(!odpsFound || strings.TrimSpace(teamMeta["domain"]) == "" || strings.TrimSpace(teamMeta["cost_center"]) == "") {
+		discoveredMeta, err := discoverTeamMetadataFallback(opts.ManifestPath, teamSlug)
+		if err != nil {
+			return ResolvedFinOps{}, err
+		}
+		if len(discoveredMeta) > 0 {
+			if teamMeta == nil {
+				teamMeta = discoveredMeta
+			} else {
+				for k, v := range discoveredMeta {
+					if strings.TrimSpace(teamMeta[k]) == "" {
+						teamMeta[k] = v
+					}
+				}
+			}
+		}
+	}
+
+	// Optional data source overrides flow directly into Go CompileFinOpsLabels (zero HCL normalization drift).
+	if strings.TrimSpace(opts.DomainOverride) != "" {
+		domain = opts.DomainOverride
+	}
+	if strings.TrimSpace(opts.CostCenterOverride) != "" {
+		costCenter = opts.CostCenterOverride
+	}
+
+	input := validation.FinOpsLabelInput{
+		ProductSlug:        productSlug,
+		TeamSlug:           teamSlug,
+		Domain:             domain,
+		FinOpsDomain:       finopsDomain,
+		CostCenter:         costCenter,
+		Archetype:          archetype,
+		SLATier:            slaTier,
+		TeamMetadata:       teamMeta,
+		ManifestLabels:     manifestLabels,
+		CustomFinOpsLabels: customFinOpsLabels,
+	}
+
+	compiled, err := validation.CompileFinOpsLabels(input, validation.WithExcludeTopologyCounts(true))
+	if err != nil {
+		return ResolvedFinOps{}, errors.New(validation.ScrubFinOpsError(err.Error()))
+	}
+
+	return ResolvedFinOps{
+		Product:    compiled.Product,
+		Team:       compiled.Team,
+		Domain:     compiled.Domain,
+		CostCenter: compiled.CostCenter,
+		Archetype:  compiled.Archetype,
+		SLATier:    compiled.SLATier,
+		Labels:     compiled.Labels,
+		Warnings:   compiled.Warnings,
+	}, nil
 }

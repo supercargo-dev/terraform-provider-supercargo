@@ -64,6 +64,7 @@ module "data_product" {
 | `container_cpu` | `string` | `"1"` | no | The CPU limit for the container. |
 | `container_memory` | `string` | `"512Mi"` | no | The memory limit for the container. |
 | `contracts` | `map(object({ version = string schema_json = string commit_sha = string content_hash = string }))` | `{}` | no | Map of contracts to register and provision |
+| `cost_center` | `string` | `""` | no | Optional RFC-1035 organizational cost center override for canonical sc_cost_center FinOps attribution. |
 | `custom_audiences` | `list(string)` | `[]` | no | - |
 | `dlq_alert_threshold` | `number` | `0` | no | Threshold count of undelivered messages in DLQ to trigger alert |
 | `dlq_runbook_url` | `string` | `"https://docs.supercargo.dev/operations/runbooks/dlq-remediation"` | no | Runbook URL for DLQ incident remediation |
@@ -80,6 +81,7 @@ module "data_product" {
 | `dlt_scheduler_service_account_id` | `string` | `""` | no | Optional custom service account ID for DLT Cloud Scheduler jobs. If unset, derived deterministically. |
 | `dlt_time_zone` | `string` | `"UTC"` | no | Time zone for Cloud Scheduler cron jobs (e.g. UTC, America/New_York) |
 | `dlt_timeout` | `string` | `"3600s"` | no | The maximum execution timeout for DLT Cloud Run jobs |
+| `domain` | `string` | `""` | no | Optional RFC-1035 business domain override for canonical sc_domain FinOps attribution. |
 | `enable_dlq_alerts` | `bool` | `true` | no | Whether to enable Cloud Monitoring alert policies for DLQ |
 | `enable_infrastructure_alerts` | `bool` | `true` | no | Whether to provision Cloud Monitoring alert policies for Cloud Run, Pub/Sub, DLT jobs, and BigQuery sinks |
 | `enable_monitoring_dashboard` | `bool` | `true` | no | Whether to provision the turnkey Cloud Monitoring Dashboard for this data product |
@@ -93,6 +95,7 @@ module "data_product" {
 | `image` | `string` | *required* | no | The container image for The Guardian service |
 | `internal_bigquery_dataset_id` | `string` | `""` | no | The BigQuery dataset ID for private internal landing tables. Defaults to '<public_dataset_id>_internal'. |
 | `kms_address` | `string` | *required* | no | The address of the KMS (Vault) service |
+| `labels` | `map(string)` | `{}` | no | Map of RFC-1035 compliant GCP resource labels (max 64 entries) merged beneath canonical sc_* FinOps attribution labels. |
 | `lock_dir` | `string` | `""` | no | Optional explicit path to the compiled .supercargo/lock directory. If omitted, auto-discovered. |
 | `log_level` | `string` | `"info"` | no | Log level for the service |
 | `manifest_file` | `string` | *required* | no | Path to the Data Product manifest YAML/JSON file |
