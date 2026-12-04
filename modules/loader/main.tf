@@ -1,5 +1,5 @@
 locals {
-  default_landing_bucket_name = trimspace(var.landing_bucket_name) != "" ? var.landing_bucket_name : "${var.project_id}-${trimspace(var.product_name) != "" ? var.product_name : var.domain_name}-landing"
+  default_landing_bucket_name = trimspace(var.landing_bucket_name) != "" ? trimspace(var.landing_bucket_name) : "${var.project_id}-${trimspace(var.product_name) != "" ? trimspace(var.product_name) : var.domain_name}-landing"
   effective_bucket_name       = var.create_landing_bucket ? google_storage_bucket.landing[0].name : var.bucket_name
 }
 
@@ -54,7 +54,7 @@ resource "google_cloud_run_v2_service" "loader" {
       }
       env {
         name  = "ALLOWED_GCS_BUCKETS"
-        value = var.allowed_gcs_buckets != "" ? var.allowed_gcs_buckets : "${var.project_id}-dropzone"
+        value = var.allowed_gcs_buckets != "" ? var.allowed_gcs_buckets : (var.create_landing_bucket ? local.effective_bucket_name : "${var.project_id}-dropzone")
       }
       resources {
         cpu_idle = true

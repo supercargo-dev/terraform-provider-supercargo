@@ -4425,7 +4425,7 @@ func TestModules_ControlPlaneModuleVariablesAndEnv(t *testing.T) {
 		}
 
 		assert.Contains(t, loaderChunk, `name  = "ALLOWED_GCS_BUCKETS"`)
-		assert.Contains(t, loaderChunk, `value = var.allowed_gcs_buckets != "" ? var.allowed_gcs_buckets : "${var.project_id}-dropzone"`)
+		assert.Contains(t, loaderChunk, `value = var.allowed_gcs_buckets != "" ? var.allowed_gcs_buckets : (var.create_landing_bucket ? local.effective_bucket_name : "${var.project_id}-dropzone")`)
 	})
 
 	t.Run("AC5_RequestBasedBillingAndScaling_AllServices", func(t *testing.T) {

@@ -272,9 +272,32 @@ func TestModules_FinOps_DataPlaneLabelPropagation(t *testing.T) {
 
 	t.Run("loader module exclusive optional create_landing_bucket and labels wiring", func(t *testing.T) {
 		t.Parallel()
-		files := parseModuleHCLFiles(t, "loader", []string{"variables.tf", "main.tf"})
+		files := parseModuleHCLFiles(t, "loader", []string{"variables.tf", "main.tf", "outputs.tf"})
 		varsBody := files["variables.tf"].Body.(*hclsyntax.Body)
 		mainBody := files["main.tf"].Body.(*hclsyntax.Body)
+		outputsBody := files["outputs.tf"].Body.(*hclsyntax.Body)
+
+		// locals trim landing_bucket_name and product_name
+		localsBlock := findNestedBlock(mainBody, "locals")
+		require.NotNil(t, localsBlock)
+		require.Contains(t, localsBlock.Body.Attributes, "default_landing_bucket_name")
+		defaultBucketExpr := hclExprString(files["main.tf"].Bytes, localsBlock.Body.Attributes["default_landing_bucket_name"].Expr)
+		assert.Contains(t, defaultBucketExpr, "? trimspace(var.landing_bucket_name)")
+		assert.Contains(t, defaultBucketExpr, "? trimspace(var.product_name)")
+
+		// outputs expose landing_bucket_name and effective_bucket_name
+		foundOutputs := map[string]string{}
+		for _, blk := range outputsBody.Blocks {
+			if blk.Type == "output" && len(blk.Labels) == 1 {
+				if attr, ok := blk.Body.Attributes["value"]; ok {
+					foundOutputs[blk.Labels[0]] = hclExprString(files["outputs.tf"].Bytes, attr.Expr)
+				}
+			}
+		}
+		require.Contains(t, foundOutputs, "landing_bucket_name")
+		assert.Contains(t, foundOutputs["landing_bucket_name"], "google_storage_bucket.landing[0].name")
+		require.Contains(t, foundOutputs, "effective_bucket_name")
+		assert.Contains(t, foundOutputs["effective_bucket_name"], "local.effective_bucket_name")
 
 		// bucket_name is optional with default = ""
 		bucketVar := findVariableBlock(varsBody, "bucket_name")
