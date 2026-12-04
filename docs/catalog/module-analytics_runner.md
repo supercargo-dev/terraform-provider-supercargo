@@ -43,6 +43,7 @@ module "analytics_runner" {
 | `engine` | `string` | `"dbt"` | no | Transformation engine to execute (e.g. dbt, sqlmesh). |
 | `input_datasets` | `list(string)` | `[]` | no | List of BigQuery dataset IDs where runner has roles/bigquery.dataViewer permission. |
 | `job_name` | `string` | `"analytics-runner"` | no | Name of the Cloud Run v2 Job. |
+| `labels` | `map(string)` | `{}` | no | Map of RFC-1035 compliant GCP resource labels (max 64 entries) applied across the Analytics Runner Cloud Run v2 Job. |
 | `max_retries` | `number` | `1` | no | Number of retries for failed tasks. |
 | `memory_limit` | `string` | `"4Gi"` | no | Memory limit for the Cloud Run container. |
 | `paused` | `bool` | `false` | no | Whether the Cloud Scheduler job is paused. |

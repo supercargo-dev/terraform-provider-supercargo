@@ -20,6 +20,9 @@ Retrieves metadata, BigQuery physical configuration, service identities, SLA, an
 | `contracts.*.id` | `string` | no | no | yes | no | Contract URN. |
 | `contracts.*.schema_json` | `string` | no | no | yes | no | BigQuery JSON schema. |
 | `contracts.*.version` | `string` | no | no | yes | no | Contract semantic version. |
+| `cost_center` | `string` | no | yes | yes | no | Optional organizational cost center override for canonical sc_cost_center FinOps attribution. Computed to the resolved RFC-1035 cost center at plan time (empty string when unset). |
+| `domain` | `string` | no | yes | yes | no | Optional business domain override for canonical sc_domain FinOps attribution. Computed to the resolved RFC-1035 domain at plan time. |
+| `finops_labels` | `map(string)` | no | no | yes | no | Deterministic GCP RFC-1035 FinOps attribution labels compiled from manifest, sibling team metadata, and ODPS lockfile. |
 | `id` | `string` | no | yes | yes | no | The URN of the Data Product. Optional if manifest_file is provided. |
 | `include_dlt_metadata` | `bool` | no | yes | no | no | Whether to append _dlt_load_id and _dlt_id STRING REQUIRED columns to generated contract schemas. Defaults to false. |
 | `ingestion_engine` | `string` | no | yes | no | no | BigQuery ingestion engine override: 'streaming' (default) or 'dlt' (maps repeated fields to JSON NULLABLE). If omitted, inferred per port from manifest and contract metadata. |
@@ -67,6 +70,7 @@ Retrieves metadata, BigQuery physical configuration, service identities, SLA, an
 | `sla.latency` | `string` | no | no | yes | no | Maximum ingestion latency. |
 | `sla.rto` | `string` | no | no | yes | no | Recovery Time Objective (e.g., '4h', '24h'). |
 | `sla.tier` | `string` | no | no | yes | no | Criticality tier (e.g., SLA_TIER_1_MISSION_CRITICAL). |
+| `team` | `string` | no | no | yes | no | Resolved canonical RFC-1035 owning team slug. |
 | `urn` | `string` | no | no | yes | no | Globally unique identifier (URN) of the Data Product. |
 | `version` | `string` | no | yes | yes | no | The version of the Data Product. If omitted, latest active version will be retrieved. |
 

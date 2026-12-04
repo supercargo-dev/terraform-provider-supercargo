@@ -57,6 +57,7 @@ module "bento_ingress" {
 | `kafka_brokers` | `string` | `""` | no | Comma-separated Kafka bootstrap brokers injected as KAFKA_BROKERS. |
 | `kafka_consumer_group` | `string` | `""` | no | Kafka consumer group injected as KAFKA_CONSUMER_GROUP. |
 | `kafka_topic` | `string` | `""` | no | Kafka topic name injected as KAFKA_TOPIC. |
+| `labels` | `map(string)` | `{}` | no | Map of RFC-1035 compliant GCP resource labels (max 64 entries) applied across Bento Cloud Run, Pub/Sub, and Secret Manager resources. |
 | `max_instances` | `number` | `3` | no | Maximum number of Cloud Run instances for both service-level and template-level scaling. |
 | `name_suffix` | `string` | `""` | no | Optional deterministic suffix appended to resource names for environment or branch disambiguation. |
 | `port_name` | `string` | *required* | no | The input port name within the Data Product. |

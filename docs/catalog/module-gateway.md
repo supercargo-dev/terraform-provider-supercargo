@@ -73,6 +73,7 @@ module "gateway" {
 | `image` | `string` | *required* | no | The container image for The Guardian service |
 | `ingress_type` | `string` | `"INGRESS_TRAFFIC_ALL"` | no | The type of ingress traffic allowed (INGRESS_TRAFFIC_ALL or INGRESS_TRAFFIC_INTERNAL_ONLY or INGRESS_TRAFFIC_INTERNAL_AND_GCLB) |
 | `kms_address` | `string` | *required* | no | The address of the KMS (Vault) service |
+| `labels` | `map(string)` | `{}` | no | Map of RFC-1035 compliant GCP resource labels (max 64 entries) applied across gateway Cloud Run, Pub/Sub, and BigQuery resources. |
 | `log_level` | `string` | `"info"` | no | Log level for the service |
 | `master_key_uri` | `string` | *required* | no | The URI of the Master Key in GCP KMS |
 | `max_instances` | `number` | `3` | no | The maximum number of instances for the Gateway service |
