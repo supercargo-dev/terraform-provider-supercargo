@@ -462,6 +462,30 @@ variable "bento_hmac_reject_burst_threshold" {
   default     = 50
 }
 
+variable "bento_vpc_connector_id" {
+  description = "Default Serverless VPC Access connector resource ID forwarded to Bento ingress ports when manifest bento_config.vpc_connector_id is omitted or empty."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = var.bento_vpc_connector_id == "" || !can(regex("\\s", var.bento_vpc_connector_id))
+    error_message = "bento_vpc_connector_id must not contain whitespace."
+  }
+}
+
+variable "bento_vpc_egress" {
+  description = "Default Cloud Run VPC egress mode forwarded to Bento ingress ports when manifest bento_config.vpc_egress is omitted or empty (PRIVATE_RANGES_ONLY or ALL_TRAFFIC)."
+  type        = string
+  default     = "PRIVATE_RANGES_ONLY"
+  nullable    = false
+
+  validation {
+    condition     = contains(["PRIVATE_RANGES_ONLY", "ALL_TRAFFIC"], var.bento_vpc_egress)
+    error_message = "bento_vpc_egress must be one of: PRIVATE_RANGES_ONLY, ALL_TRAFFIC."
+  }
+}
+
 variable "domain" {
   description = "Optional RFC-1035 business domain override for canonical sc_domain FinOps attribution."
   type        = string

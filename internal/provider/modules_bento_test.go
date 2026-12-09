@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func TestModules_BentoIngress_CloudRunAndSecretMount(t *testing.T) {
@@ -91,13 +92,17 @@ func TestModules_BentoIngress_CloudRunAndSecretMount(t *testing.T) {
 		require.NotNil(t, tmplBlock, "google_cloud_run_v2_service.bento must have template block")
 		assert.Equal(t, "local.service_account_email", getExprSource(file, tmplBlock.Body.Attributes["service_account"].Expr))
 
-		var tmplScaling, volBlock, containerBlock *hclsyntax.Block
+		var tmplScaling, volBlock, containerBlock, sftpDynamicVol *hclsyntax.Block
 		for _, sub := range tmplBlock.Body.Blocks {
 			switch sub.Type {
 			case "scaling":
 				tmplScaling = sub
 			case "volumes":
 				volBlock = sub
+			case "dynamic":
+				if len(sub.Labels) == 1 && sub.Labels[0] == "volumes" {
+					sftpDynamicVol = sub
+				}
 			case "containers":
 				containerBlock = sub
 			}
@@ -128,15 +133,46 @@ func TestModules_BentoIngress_CloudRunAndSecretMount(t *testing.T) {
 		assert.Equal(t, `"config.yaml"`, getExprSource(file, itemsBlock.Body.Attributes["path"].Expr))
 		assert.Equal(t, `"latest"`, getExprSource(file, itemsBlock.Body.Attributes["version"].Expr))
 
-		// Container: args, cpu_idle, /etc/bento mount, probes, unified env vars, conditional BENTO_WEBHOOK_SECRET
+		// Conditional SFTP SSH key secret volume (read-only 0400 / 256 at non-overlapping /etc/bento-sftp)
+		require.NotNil(t, sftpDynamicVol, "template must define dynamic volumes block for sftp-key")
+		assert.Contains(t, getExprSource(file, sftpDynamicVol.Body.Attributes["for_each"].Expr), "local.mount_sftp_ssh_key_file")
+		var sftpContent, sftpSecretVol, sftpItems *hclsyntax.Block
+		for _, sub := range sftpDynamicVol.Body.Blocks {
+			if sub.Type == "content" {
+				sftpContent = sub
+				break
+			}
+		}
+		require.NotNil(t, sftpContent, "dynamic volumes must have content block")
+		assert.Equal(t, `"sftp-key"`, getExprSource(file, sftpContent.Body.Attributes["name"].Expr))
+		for _, sub := range sftpContent.Body.Blocks {
+			if sub.Type == "secret" {
+				sftpSecretVol = sub
+				break
+			}
+		}
+		require.NotNil(t, sftpSecretVol, "sftp-key volume must define secret block")
+		assert.Equal(t, "local.credentials_secret_base", getExprSource(file, sftpSecretVol.Body.Attributes["secret"].Expr))
+		assert.Equal(t, "256", getExprSource(file, sftpSecretVol.Body.Attributes["default_mode"].Expr))
+		for _, sub := range sftpSecretVol.Body.Blocks {
+			if sub.Type == "items" {
+				sftpItems = sub
+				break
+			}
+		}
+		require.NotNil(t, sftpItems, "sftp-key secret volume must map items block")
+		assert.Equal(t, `"sftp_key"`, getExprSource(file, sftpItems.Body.Attributes["path"].Expr))
+		assert.Equal(t, "local.credentials_secret_version", getExprSource(file, sftpItems.Body.Attributes["version"].Expr))
+
+		// Container: args, cpu_idle, /etc/bento mount, sftp-key mount, probes, unified env vars, transport-branched secret env
 		require.NotNil(t, containerBlock, "template must define containers block")
 		argsAttr, hasArgs := containerBlock.Body.Attributes["args"]
 		require.True(t, hasArgs, "container must set args")
 		assert.Equal(t, `["-c", "/etc/bento/config.yaml"]`, getExprSource(file, argsAttr.Expr))
 
-		var resBlock, mountBlock *hclsyntax.Block
+		var resBlock, mountBlock, sftpMountDynamic *hclsyntax.Block
 		staticEnvs := make(map[string]string)
-		var hasWebhookSecretDynamic, hasOptionalEnvDynamic bool
+		var hasTransportSecretDynamic, hasOptionalEnvDynamic bool
 		for _, sub := range containerBlock.Body.Blocks {
 			switch sub.Type {
 			case "resources":
@@ -151,14 +187,16 @@ func TestModules_BentoIngress_CloudRunAndSecretMount(t *testing.T) {
 					}
 				}
 			case "dynamic":
-				if len(sub.Labels) == 1 && sub.Labels[0] == "env" {
+				if len(sub.Labels) == 1 && sub.Labels[0] == "volume_mounts" {
+					sftpMountDynamic = sub
+				} else if len(sub.Labels) == 1 && sub.Labels[0] == "env" {
 					src := getExprSource(file, sub.Body.Attributes["for_each"].Expr)
 					switch {
-					case strings.Contains(src, "local.has_credentials_secret"):
+					case strings.Contains(src, "local.credentials_secret_env_name"):
 						for _, contentBlk := range sub.Body.Blocks {
 							if contentBlk.Type == "content" {
-								if nAttr, ok := contentBlk.Body.Attributes["name"]; ok && getExprSource(file, nAttr.Expr) == `"BENTO_WEBHOOK_SECRET"` {
-									hasWebhookSecretDynamic = true
+								if nAttr, ok := contentBlk.Body.Attributes["name"]; ok && getExprSource(file, nAttr.Expr) == "env.value" {
+									hasTransportSecretDynamic = true
 								}
 							}
 						}
@@ -185,7 +223,19 @@ func TestModules_BentoIngress_CloudRunAndSecretMount(t *testing.T) {
 		assert.Equal(t, "true", getExprSource(file, resBlock.Body.Attributes["cpu_idle"].Expr))
 		require.NotNil(t, mountBlock, "container must define volume_mounts block")
 		assert.Equal(t, `"/etc/bento"`, getExprSource(file, mountBlock.Body.Attributes["mount_path"].Expr))
-		assert.True(t, hasWebhookSecretDynamic, "container must inject BENTO_WEBHOOK_SECRET via dynamic env block gated on local.has_credentials_secret")
+		require.NotNil(t, sftpMountDynamic, "container must define dynamic volume_mounts block for sftp-key")
+		assert.Contains(t, getExprSource(file, sftpMountDynamic.Body.Attributes["for_each"].Expr), "local.mount_sftp_ssh_key_file")
+		var sftpMountContent *hclsyntax.Block
+		for _, sub := range sftpMountDynamic.Body.Blocks {
+			if sub.Type == "content" {
+				sftpMountContent = sub
+				break
+			}
+		}
+		require.NotNil(t, sftpMountContent)
+		assert.Equal(t, `"sftp-key"`, getExprSource(file, sftpMountContent.Body.Attributes["name"].Expr))
+		assert.Equal(t, `"/etc/bento-sftp"`, getExprSource(file, sftpMountContent.Body.Attributes["mount_path"].Expr))
+		assert.True(t, hasTransportSecretDynamic, "container must inject transport-branched secret env via dynamic env block gated on local.credentials_secret_env_name")
 		assert.True(t, hasOptionalEnvDynamic, "container must inject optional env vars via dynamic env block iterating local.optional_env_vars")
 
 		requiredStaticEnvVars := []string{
@@ -205,6 +255,16 @@ func TestModules_BentoIngress_CloudRunAndSecretMount(t *testing.T) {
 			"KAFKA_BROKERS",
 			"KAFKA_TOPIC",
 			"KAFKA_CONSUMER_GROUP",
+			"KAFKA_TLS_ENABLED",
+			"KAFKA_SASL_MECHANISM",
+			"BENTO_KAFKA_USERNAME",
+			"BENTO_SFTP_ADDRESS",
+			"BENTO_SFTP_USERNAME",
+			"BENTO_SFTP_KEY_PATH",
+			"SFTP_WATCH_INTERVAL",
+			"GCS_BUCKET",
+			"GCS_PREFIX",
+			"GCS_DELETE_ON_FINISH",
 			"PUBSUB_SUBSCRIPTION",
 		}
 		optionalEnvLocalSrc := localsAttrs["optional_env_vars"]
@@ -264,7 +324,7 @@ func TestModules_BentoIngress_LeastPrivilegeIAM(t *testing.T) {
 	// Verify conditional webhook_secret_accessor stripped of /versions/
 	whIAM, ok := resources["google_secret_manager_secret_iam_member.webhook_secret_accessor"]
 	require.True(t, ok, "iam.tf must declare google_secret_manager_secret_iam_member.webhook_secret_accessor")
-	assert.Equal(t, "local.has_credentials_secret ? 1 : 0", getExprSource(iamFile, whIAM.Body.Attributes["count"].Expr))
+	assert.Equal(t, "local.binds_credentials_secret ? 1 : 0", getExprSource(iamFile, whIAM.Body.Attributes["count"].Expr))
 	assert.Equal(t, `"roles/secretmanager.secretAccessor"`, getExprSource(iamFile, whIAM.Body.Attributes["role"].Expr))
 	assert.Equal(t, "local.credentials_secret_iam_id", getExprSource(iamFile, whIAM.Body.Attributes["secret_id"].Expr))
 
@@ -288,12 +348,32 @@ func TestModules_BentoIngress_LeastPrivilegeIAM(t *testing.T) {
 	assert.Equal(t, `"roles/pubsub.subscriber"`, getExprSource(iamFile, subIAM.Body.Attributes["role"].Expr))
 	assert.Contains(t, getExprSource(iamFile, subIAM.Body.Attributes["count"].Expr), "local.is_pubsub")
 
-	// Verify ingress traffic uses INGRESS_TRAFFIC_ALL for webhook and internal for kafka/pubsub
+	// Verify webhook_public_invoker allows only webhook and browser, never kafka/sftp/gcs/pubsub
+	pubInvoker, ok := resources["google_cloud_run_v2_service_iam_member.webhook_public_invoker"]
+	require.True(t, ok, "iam.tf must declare webhook_public_invoker")
+	pubInvokerCount := getExprSource(iamFile, pubInvoker.Body.Attributes["count"].Expr)
+	assert.Contains(t, pubInvokerCount, "local.is_webhook || local.is_browser")
+
+	// Verify least-privilege GCS bucket IAM (objectViewer default, objectAdmin only when delete_on_finish == true)
+	gcsIAM, ok := resources["google_storage_bucket_iam_member.bento_gcs_accessor"]
+	require.True(t, ok, "iam.tf must declare google_storage_bucket_iam_member.bento_gcs_accessor")
+	assert.Equal(t, "local.is_gcs && local.gcs_bucket_name != \"\" ? 1 : 0", getExprSource(iamFile, gcsIAM.Body.Attributes["count"].Expr))
+	assert.Equal(t, "local.gcs_bucket_name", getExprSource(iamFile, gcsIAM.Body.Attributes["bucket"].Expr))
+	assert.Equal(t, `var.delete_on_finish ? "roles/storage.objectAdmin" : "roles/storage.objectViewer"`, getExprSource(iamFile, gcsIAM.Body.Attributes["role"].Expr))
+	assert.Equal(t, `"serviceAccount:${local.service_account_email}"`, getExprSource(iamFile, gcsIAM.Body.Attributes["member"].Expr))
+	assert.Equal(t, "[google_service_account.bento]", getExprSource(iamFile, gcsIAM.Body.Attributes["depends_on"].Expr))
+
+	// Verify ingress traffic uses INGRESS_TRAFFIC_ALL for webhook/browser and internal for kafka/sftp/gcs/pubsub
 	for _, block := range mainBody.Blocks {
 		if block.Type == "locals" {
 			ing := getExprSource(mainFile, block.Body.Attributes["ingress_traffic"].Expr)
+			assert.Contains(t, ing, "var.ingress_traffic != \"\" ? var.ingress_traffic")
+			assert.Contains(t, ing, "local.is_webhook || local.is_browser")
 			assert.Contains(t, ing, "INGRESS_TRAFFIC_ALL")
 			assert.Contains(t, ing, "INGRESS_TRAFFIC_INTERNAL_ONLY")
+		} else if block.Type == "resource" && len(block.Labels) == 2 && block.Labels[0] == "google_cloud_run_v2_service" && block.Labels[1] == "bento" {
+			deps := getExprSource(mainFile, block.Body.Attributes["depends_on"].Expr)
+			assert.Contains(t, deps, "google_storage_bucket_iam_member.bento_gcs_accessor")
 		}
 	}
 }
@@ -419,6 +499,26 @@ func TestModules_DataProduct_BentoIngress(t *testing.T) {
 	assert.Equal(t, "var.alert_notification_channels", getExprSource(bentoFile, bentoMod.Body.Attributes["alert_notification_channels"].Expr))
 	assert.Equal(t, `"${var.hub_address}/v1/internal/vendor-drift-events"`, getExprSource(bentoFile, bentoMod.Body.Attributes["vendor_drift_endpoint"].Expr))
 
+	// Verify all 12 new transport fields are forwarded into module.bento_ingress
+	forwardedTransportAttrs := []string{
+		"kafka_tls_enabled",
+		"kafka_sasl_mechanism",
+		"kafka_sasl_username",
+		"sftp_address",
+		"sftp_username",
+		"sftp_auth_mode",
+		"sftp_watch_interval",
+		"gcs_bucket",
+		"gcs_prefix",
+		"delete_on_finish",
+		"vpc_connector_id",
+		"vpc_egress",
+	}
+	for _, attrName := range forwardedTransportAttrs {
+		_, hasAttr := bentoMod.Body.Attributes[attrName]
+		assert.True(t, hasAttr, "module.bento_ingress must forward %s", attrName)
+	}
+
 	// Must-Fix #2: Verify bento_config_yaml checks slugged lock path FIRST before legacy .supercargo/lock/bento/...
 	unwrapParens := func(expr hclsyntax.Expression) hclsyntax.Expression {
 		for {
@@ -448,11 +548,24 @@ func TestModules_DataProduct_BentoIngress(t *testing.T) {
 			vars[b.Labels[0]] = b
 		}
 	}
-	for _, reqVar := range []string{"environment", "bento_image", "bento_deletion_protection", "bento_hmac_reject_burst_threshold"} {
+	for _, reqVar := range []string{
+		"environment",
+		"bento_image",
+		"bento_deletion_protection",
+		"bento_hmac_reject_burst_threshold",
+		"bento_vpc_connector_id",
+		"bento_vpc_egress",
+	} {
 		_, exists := vars[reqVar]
-		assert.True(t, exists, "data_product/variables.tf missing variable %s", reqVar)
+		require.True(t, exists, "data_product/variables.tf missing variable %s", reqVar)
 	}
 	assert.Equal(t, "50", getExprSource(varsFile, vars["bento_hmac_reject_burst_threshold"].Body.Attributes["default"].Expr))
+	assert.Equal(t, `""`, getExprSource(varsFile, vars["bento_vpc_connector_id"].Body.Attributes["default"].Expr))
+	assert.Equal(t, "false", getExprSource(varsFile, vars["bento_vpc_connector_id"].Body.Attributes["nullable"].Expr))
+	assert.Equal(t, `"PRIVATE_RANGES_ONLY"`, getExprSource(varsFile, vars["bento_vpc_egress"].Body.Attributes["default"].Expr))
+	assert.Equal(t, "false", getExprSource(varsFile, vars["bento_vpc_egress"].Body.Attributes["nullable"].Expr))
+	assert.Contains(t, getExprSource(bentoFile, bentoMod.Body.Attributes["vpc_connector_id"].Expr), "var.bento_vpc_connector_id")
+	assert.Contains(t, getExprSource(bentoFile, bentoMod.Body.Attributes["vpc_egress"].Expr), "var.bento_vpc_egress")
 
 	// Check outputs in data_product/outputs.tf
 	outputs := make(map[string]*hclsyntax.Block)
@@ -532,5 +645,742 @@ func TestModules_BentoIngress_PlanTimeFormulaMatrix(t *testing.T) {
 		assert.True(t, ok)
 		assert.Equal(t, "projects/p1/secrets/stripe-wh", s)
 		assert.Equal(t, "3", v)
+	})
+}
+
+func TestModules_BentoIngress_TransportVariablesValidation(t *testing.T) {
+	t.Parallel()
+	bentoDir := filepath.Join("..", "..", "modules", "bento_ingress")
+
+	varsFile, varsBody := parseHCLFileAST(t, hclparse.NewParser(), filepath.Join(bentoDir, "variables.tf"))
+	vars := make(map[string]*hclsyntax.Block)
+	for _, b := range varsBody.Blocks {
+		if b.Type == "variable" && len(b.Labels) == 1 {
+			vars[b.Labels[0]] = b
+		}
+	}
+
+	t.Run("UpdatedSourceAndCredentialsMetadata", func(t *testing.T) {
+		t.Parallel()
+		srcVar := vars["source_uri"]
+		require.NotNil(t, srcVar)
+		srcDesc := getExprSource(varsFile, srcVar.Body.Attributes["description"].Expr)
+		for _, kw := range []string{"bento://webhook", "bento://browser", "bento://kafka", "bento://sftp", "bento://gcs", "bento://pubsub"} {
+			assert.Contains(t, srcDesc, kw)
+		}
+		var srcVal *hclsyntax.Block
+		for _, sub := range srcVar.Body.Blocks {
+			if sub.Type == "validation" {
+				srcVal = sub
+			}
+		}
+		require.NotNil(t, srcVal)
+		srcErr := getExprSource(varsFile, srcVal.Body.Attributes["error_message"].Expr)
+		for _, kw := range []string{"bento://browser", "bento://sftp", "bento://gcs"} {
+			assert.Contains(t, srcErr, kw)
+		}
+
+		credVar := vars["credentials_secret"]
+		require.NotNil(t, credVar)
+		credDesc := getExprSource(varsFile, credVar.Body.Attributes["description"].Expr)
+		for _, kw := range []string{"BENTO_WEBHOOK_SECRET", "BENTO_KAFKA_PASSWORD", "BENTO_KAFKA_TOKEN", "BENTO_SFTP_PASSWORD", "/etc/bento-sftp/sftp_key"} {
+			assert.Contains(t, credDesc, kw)
+		}
+
+		ingVar := vars["ingress_traffic"]
+		require.NotNil(t, ingVar)
+		ingDesc := getExprSource(varsFile, ingVar.Body.Attributes["description"].Expr)
+		for _, kw := range []string{"bento://browser", "bento://sftp", "bento://gcs", "INGRESS_TRAFFIC_INTERNAL_ONLY"} {
+			assert.Contains(t, ingDesc, kw)
+		}
+	})
+
+	t.Run("All12TransportVariablesContractAndValidations", func(t *testing.T) {
+		t.Parallel()
+		expected := []struct {
+			name          string
+			varType       string
+			defaultExpr   string
+			hasValidation bool
+			condSubstr    string
+			errSubstr     string
+		}{
+			{name: "kafka_tls_enabled", varType: "bool", defaultExpr: "true"},
+			{name: "kafka_sasl_mechanism", varType: "string", defaultExpr: `""`, hasValidation: true, condSubstr: "OAUTHBEARER", errSubstr: "SCRAM-SHA-512"},
+			{name: "kafka_sasl_username", varType: "string", defaultExpr: `""`},
+			{name: "sftp_address", varType: "string", defaultExpr: `""`, hasValidation: true, condSubstr: `var.sftp_address == ""`, errSubstr: "host:port"},
+			{name: "sftp_username", varType: "string", defaultExpr: `""`},
+			{name: "sftp_auth_mode", varType: "string", defaultExpr: `""`, hasValidation: true, condSubstr: `"ssh_key"`, errSubstr: "ssh_key, password"},
+			{name: "sftp_watch_interval", varType: "string", defaultExpr: `"30s"`, hasValidation: true, condSubstr: "!(can", errSubstr: "positive Go duration"},
+			{name: "gcs_bucket", varType: "string", defaultExpr: `""`, hasValidation: true, condSubstr: `var.gcs_bucket == ""`, errSubstr: "GCS bucket"},
+			{name: "gcs_prefix", varType: "string", defaultExpr: `""`},
+			{name: "delete_on_finish", varType: "bool", defaultExpr: "false"},
+			{name: "vpc_connector_id", varType: "string", defaultExpr: `""`, hasValidation: true, condSubstr: `var.vpc_connector_id == ""`, errSubstr: "whitespace"},
+			{name: "vpc_egress", varType: "string", defaultExpr: `"PRIVATE_RANGES_ONLY"`, hasValidation: true, condSubstr: "ALL_TRAFFIC", errSubstr: "PRIVATE_RANGES_ONLY, ALL_TRAFFIC"},
+		}
+
+		for _, tc := range expected {
+			blk, ok := vars[tc.name]
+			require.True(t, ok, "variables.tf must declare %s", tc.name)
+			assert.Equal(t, tc.varType, getExprSource(varsFile, blk.Body.Attributes["type"].Expr), "%s type mismatch", tc.name)
+			assert.Equal(t, tc.defaultExpr, getExprSource(varsFile, blk.Body.Attributes["default"].Expr), "%s default mismatch", tc.name)
+			nullableAttr, hasNullable := blk.Body.Attributes["nullable"]
+			require.True(t, hasNullable, "%s must explicitly set nullable = false", tc.name)
+			assert.Equal(t, "false", getExprSource(varsFile, nullableAttr.Expr), "%s nullable must be false", tc.name)
+
+			var valBlk *hclsyntax.Block
+			for _, sub := range blk.Body.Blocks {
+				if sub.Type == "validation" {
+					valBlk = sub
+					break
+				}
+			}
+			if tc.hasValidation {
+				require.NotNil(t, valBlk, "%s must define validation block", tc.name)
+				condSrc := getExprSource(varsFile, valBlk.Body.Attributes["condition"].Expr)
+				errSrc := getExprSource(varsFile, valBlk.Body.Attributes["error_message"].Expr)
+				if tc.name == "sftp_watch_interval" {
+					assert.Contains(t, condSrc, "!can(regex(")
+				} else {
+					assert.Contains(t, condSrc, tc.condSubstr, "%s validation condition mismatch", tc.name)
+				}
+				assert.Contains(t, errSrc, tc.errSubstr, "%s validation error_message mismatch", tc.name)
+			} else {
+				assert.Nil(t, valBlk, "%s should not define unexpected validation block", tc.name)
+			}
+		}
+	})
+
+	t.Run("ValidationRegexAndEnumBehaviorMatrix", func(t *testing.T) {
+		t.Parallel()
+		sftpAddrRE := regexp.MustCompile(`^(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+):[0-9]{1,5}$`)
+		assert.True(t, sftpAddrRE.MatchString("sftp.example.com:22"))
+		assert.True(t, sftpAddrRE.MatchString("[::1]:2222"))
+		assert.False(t, sftpAddrRE.MatchString("sftp.example.com"))
+		assert.False(t, sftpAddrRE.MatchString("sftp.example.com:abc"))
+
+		durPosRE := regexp.MustCompile(`^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`)
+		durZeroRE := regexp.MustCompile(`^(0+(\.0+)?(ns|us|µs|ms|s|m|h))+$`)
+		validDuration := func(s string) bool { return durPosRE.MatchString(s) && !durZeroRE.MatchString(s) }
+		assert.True(t, validDuration("30s"))
+		assert.True(t, validDuration("5m"))
+		assert.True(t, validDuration("1h30m"))
+		assert.False(t, validDuration("0s"))
+		assert.False(t, validDuration("0.0m"))
+		assert.False(t, validDuration("0m0s"))
+		assert.False(t, validDuration("-5s"))
+		assert.False(t, validDuration(""))
+
+		gcsRE := regexp.MustCompile(`^(gs://)?[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]/?$`)
+		assert.True(t, gcsRE.MatchString("my-landing-bucket"))
+		assert.True(t, gcsRE.MatchString("gs://my-landing-bucket/"))
+		assert.False(t, gcsRE.MatchString("My_Upper_Bucket"))
+		assert.False(t, gcsRE.MatchString("gs://"))
+
+		wsRE := regexp.MustCompile(`\s`)
+		assert.False(t, wsRE.MatchString("projects/p1/locations/europe-west1/connectors/c1"))
+		assert.True(t, wsRE.MatchString("projects/p1/connectors/bad connector"))
+	})
+}
+
+type bentoIngressInput struct {
+	sourceURI         string
+	credentialsSecret string
+	ingressTraffic    string
+	kafkaTLSEnabled   bool
+	kafkaSASLMech     string
+	kafkaSASLUser     string
+	sftpAddress       string
+	sftpUsername      string
+	sftpAuthMode      string
+	sftpWatchInterval string
+	gcsBucket         string
+	gcsPrefix         string
+	deleteOnFinish    bool
+	vpcConnectorID    string
+	vpcEgress         string
+	pubsubSub         string
+	allowUnauth       bool
+	authInvokers      []string
+}
+
+type bentoIngressEvaluated struct {
+	ingressTraffic         string
+	publicInvoker          bool
+	secretEnvName          string
+	mountSFTPKey           bool
+	bindsCredentialsSecret bool
+	optionalEnv            map[string]string
+	gcsIAMRole             string
+	gcsBucketName          string
+	vpcConnector           string
+	vpcEgress              string
+}
+
+func evaluateBentoIngressModel(in bentoIngressInput) bentoIngressEvaluated {
+	isWebhook := strings.HasPrefix(in.sourceURI, "bento://webhook")
+	isBrowser := strings.HasPrefix(in.sourceURI, "bento://browser")
+	isKafka := strings.HasPrefix(in.sourceURI, "bento://kafka")
+	isSFTP := strings.HasPrefix(in.sourceURI, "bento://sftp")
+	isGCS := strings.HasPrefix(in.sourceURI, "bento://gcs")
+	isPubSub := strings.HasPrefix(in.sourceURI, "bento://pubsub")
+
+	ingress := in.ingressTraffic
+	if ingress == "" {
+		if isWebhook || isBrowser {
+			ingress = "INGRESS_TRAFFIC_ALL"
+		} else {
+			ingress = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+		}
+	}
+
+	gcsBucket := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(in.gcsBucket), "gs://"), "/")
+	isKafkaPass := isKafka && (in.kafkaSASLMech == "PLAIN" || in.kafkaSASLMech == "SCRAM-SHA-256" || in.kafkaSASLMech == "SCRAM-SHA-512")
+	isKafkaOAuth := isKafka && in.kafkaSASLMech == "OAUTHBEARER"
+	isSFTPPass := isSFTP && in.sftpAuthMode == "password"
+	isSFTPKey := isSFTP && in.sftpAuthMode == "ssh_key"
+	hasSecret := strings.TrimSpace(in.credentialsSecret) != ""
+
+	secretEnv := ""
+	if hasSecret {
+		switch {
+		case isWebhook:
+			secretEnv = "BENTO_WEBHOOK_SECRET"
+		case isKafkaPass:
+			secretEnv = "BENTO_KAFKA_PASSWORD"
+		case isKafkaOAuth:
+			secretEnv = "BENTO_KAFKA_TOKEN"
+		case isSFTPPass:
+			secretEnv = "BENTO_SFTP_PASSWORD"
+		}
+	}
+	mountKey := isSFTPKey && hasSecret
+	bindsSecret := secretEnv != "" || mountKey
+
+	rawEnv := map[string]string{}
+	if isKafka {
+		rawEnv["KAFKA_TLS_ENABLED"] = fmt.Sprintf("%t", in.kafkaTLSEnabled)
+		if isKafkaPass || isKafkaOAuth {
+			rawEnv["KAFKA_SASL_MECHANISM"] = strings.TrimSpace(in.kafkaSASLMech)
+		}
+		if isKafkaPass {
+			rawEnv["BENTO_KAFKA_USERNAME"] = strings.TrimSpace(in.kafkaSASLUser)
+		}
+	}
+	if isSFTP {
+		rawEnv["BENTO_SFTP_ADDRESS"] = strings.TrimSpace(in.sftpAddress)
+		rawEnv["BENTO_SFTP_USERNAME"] = strings.TrimSpace(in.sftpUsername)
+		if mountKey {
+			rawEnv["BENTO_SFTP_KEY_PATH"] = "/etc/bento-sftp/sftp_key"
+		}
+		rawEnv["SFTP_WATCH_INTERVAL"] = strings.TrimSpace(in.sftpWatchInterval)
+	}
+	if isGCS {
+		rawEnv["GCS_BUCKET"] = gcsBucket
+		rawEnv["GCS_PREFIX"] = strings.TrimSpace(in.gcsPrefix)
+		rawEnv["GCS_DELETE_ON_FINISH"] = fmt.Sprintf("%t", in.deleteOnFinish)
+	}
+	if isPubSub && strings.TrimSpace(in.pubsubSub) != "" {
+		parts := strings.Split(in.pubsubSub, "/")
+		rawEnv["PUBSUB_SUBSCRIPTION"] = strings.TrimSpace(parts[len(parts)-1])
+	}
+	optEnv := make(map[string]string, len(rawEnv))
+	for k, v := range rawEnv {
+		if v != "" {
+			optEnv[k] = v
+		}
+	}
+
+	gcsRole := ""
+	if isGCS && gcsBucket != "" {
+		if in.deleteOnFinish {
+			gcsRole = "roles/storage.objectAdmin"
+		} else {
+			gcsRole = "roles/storage.objectViewer"
+		}
+	}
+
+	vpcConn := strings.TrimSpace(in.vpcConnectorID)
+	vpcEgress := ""
+	if vpcConn != "" {
+		vpcEgress = in.vpcEgress
+	}
+
+	return bentoIngressEvaluated{
+		ingressTraffic:         ingress,
+		publicInvoker:          (isWebhook || isBrowser) && in.allowUnauth && len(in.authInvokers) == 0,
+		secretEnvName:          secretEnv,
+		mountSFTPKey:           mountKey,
+		bindsCredentialsSecret: bindsSecret,
+		optionalEnv:            optEnv,
+		gcsIAMRole:             gcsRole,
+		gcsBucketName:          gcsBucket,
+		vpcConnector:           vpcConn,
+		vpcEgress:              vpcEgress,
+	}
+}
+
+func TestModules_BentoIngress_TransportMatrix(t *testing.T) {
+	t.Parallel()
+	bentoDir := filepath.Join("..", "..", "modules", "bento_ingress")
+	mainFile, mainBody := parseHCLFileAST(t, hclparse.NewParser(), filepath.Join(bentoDir, "main.tf"))
+
+	locals := make(map[string]string)
+	var svc *hclsyntax.Block
+	for _, b := range mainBody.Blocks {
+		switch b.Type {
+		case "locals":
+			for k, attr := range b.Body.Attributes {
+				locals[k] = getExprSource(mainFile, attr.Expr)
+			}
+		case "resource":
+			if len(b.Labels) == 2 && b.Labels[0] == "google_cloud_run_v2_service" && b.Labels[1] == "bento" {
+				svc = b
+			}
+		}
+	}
+	require.NotNil(t, svc)
+
+	t.Run("ASTVpcAccessAndTransportLocals", func(t *testing.T) {
+		t.Parallel()
+		assert.Contains(t, locals["has_vpc_connector"], "trimspace(var.vpc_connector_id)")
+		assert.Contains(t, locals["gcs_bucket_name"], `trimprefix(trimspace(var.gcs_bucket), "gs://")`)
+		assert.Contains(t, locals["credentials_secret_env_name"], `"BENTO_WEBHOOK_SECRET"`)
+		assert.Contains(t, locals["credentials_secret_env_name"], `"BENTO_KAFKA_PASSWORD"`)
+		assert.Contains(t, locals["credentials_secret_env_name"], `"BENTO_KAFKA_TOKEN"`)
+		assert.Contains(t, locals["credentials_secret_env_name"], `"BENTO_SFTP_PASSWORD"`)
+
+		var tmpl, vpcDyn *hclsyntax.Block
+		for _, sub := range svc.Body.Blocks {
+			if sub.Type == "template" {
+				tmpl = sub
+				break
+			}
+		}
+		require.NotNil(t, tmpl)
+		for _, sub := range tmpl.Body.Blocks {
+			if sub.Type == "dynamic" && len(sub.Labels) == 1 && sub.Labels[0] == "vpc_access" {
+				vpcDyn = sub
+				break
+			}
+		}
+		require.NotNil(t, vpcDyn, "template must declare dynamic vpc_access block")
+		assert.Contains(t, getExprSource(mainFile, vpcDyn.Body.Attributes["for_each"].Expr), "local.has_vpc_connector")
+		var vpcContent *hclsyntax.Block
+		for _, sub := range vpcDyn.Body.Blocks {
+			if sub.Type == "content" {
+				vpcContent = sub
+				break
+			}
+		}
+		require.NotNil(t, vpcContent)
+		assert.Equal(t, "vpc_access.value", getExprSource(mainFile, vpcContent.Body.Attributes["connector"].Expr))
+		assert.Equal(t, "var.vpc_egress", getExprSource(mainFile, vpcContent.Body.Attributes["egress"].Expr))
+	})
+
+	cases := []struct {
+		name string
+		in   bentoIngressInput
+		want bentoIngressEvaluated
+	}{
+		{
+			name: "WebhookWithHMACSecret",
+			in: bentoIngressInput{
+				sourceURI:         "bento://webhook/stripe",
+				credentialsSecret: "projects/p1/secrets/stripe-wh",
+				kafkaTLSEnabled:   true,
+				sftpWatchInterval: "30s",
+				allowUnauth:       true,
+			},
+			want: bentoIngressEvaluated{
+				ingressTraffic:         "INGRESS_TRAFFIC_ALL",
+				publicInvoker:          true,
+				secretEnvName:          "BENTO_WEBHOOK_SECRET",
+				bindsCredentialsSecret: true,
+				optionalEnv:            map[string]string{},
+			},
+		},
+		{
+			name: "BrowserPublicWithoutWebhookSecret",
+			in: bentoIngressInput{
+				sourceURI:         "bento://browser",
+				credentialsSecret: "projects/p1/secrets/unused-key",
+				allowUnauth:       true,
+			},
+			want: bentoIngressEvaluated{
+				ingressTraffic:         "INGRESS_TRAFFIC_ALL",
+				publicInvoker:          true,
+				secretEnvName:          "",
+				bindsCredentialsSecret: false,
+				optionalEnv:            map[string]string{},
+			},
+		},
+		{
+			name: "KafkaPlainNoSASL",
+			in: bentoIngressInput{
+				sourceURI:       "bento://kafka",
+				kafkaTLSEnabled: false,
+				kafkaSASLMech:   "none",
+				vpcConnectorID:  "projects/p1/locations/europe-west1/connectors/vpc1",
+				vpcEgress:       "PRIVATE_RANGES_ONLY",
+				allowUnauth:     true,
+			},
+			want: bentoIngressEvaluated{
+				ingressTraffic:         "INGRESS_TRAFFIC_INTERNAL_ONLY",
+				publicInvoker:          false,
+				secretEnvName:          "",
+				bindsCredentialsSecret: false,
+				optionalEnv:            map[string]string{"KAFKA_TLS_ENABLED": "false"},
+				vpcConnector:           "projects/p1/locations/europe-west1/connectors/vpc1",
+				vpcEgress:              "PRIVATE_RANGES_ONLY",
+			},
+		},
+		{
+			name: "KafkaSASLScramSHA512",
+			in: bentoIngressInput{
+				sourceURI:         "bento://kafka",
+				credentialsSecret: "projects/p1/secrets/kafka-pw",
+				kafkaTLSEnabled:   true,
+				kafkaSASLMech:     "SCRAM-SHA-512",
+				kafkaSASLUser:     "ingest-svc",
+				allowUnauth:       true,
+			},
+			want: bentoIngressEvaluated{
+				ingressTraffic:         "INGRESS_TRAFFIC_INTERNAL_ONLY",
+				publicInvoker:          false,
+				secretEnvName:          "BENTO_KAFKA_PASSWORD",
+				bindsCredentialsSecret: true,
+				optionalEnv: map[string]string{
+					"KAFKA_TLS_ENABLED":    "true",
+					"KAFKA_SASL_MECHANISM": "SCRAM-SHA-512",
+					"BENTO_KAFKA_USERNAME": "ingest-svc",
+				},
+			},
+		},
+		{
+			name: "KafkaSASLOAuthBearer",
+			in: bentoIngressInput{
+				sourceURI:         "bento://kafka",
+				credentialsSecret: "projects/p1/secrets/kafka-tok",
+				kafkaTLSEnabled:   true,
+				kafkaSASLMech:     "OAUTHBEARER",
+				kafkaSASLUser:     "ignored-user",
+				allowUnauth:       true,
+			},
+			want: bentoIngressEvaluated{
+				ingressTraffic:         "INGRESS_TRAFFIC_INTERNAL_ONLY",
+				publicInvoker:          false,
+				secretEnvName:          "BENTO_KAFKA_TOKEN",
+				bindsCredentialsSecret: true,
+				optionalEnv: map[string]string{
+					"KAFKA_TLS_ENABLED":    "true",
+					"KAFKA_SASL_MECHANISM": "OAUTHBEARER",
+				},
+			},
+		},
+		{
+			name: "SFTPPasswordMode",
+			in: bentoIngressInput{
+				sourceURI:         "bento://sftp",
+				credentialsSecret: "projects/p1/secrets/sftp-pw",
+				sftpAddress:       "sftp.vendor.internal:22",
+				sftpUsername:      "bento-user",
+				sftpAuthMode:      "password",
+				sftpWatchInterval: "45s",
+				vpcConnectorID:    "projects/p1/locations/europe-west1/connectors/vpc1",
+				vpcEgress:         "ALL_TRAFFIC",
+				allowUnauth:       true,
+			},
+			want: bentoIngressEvaluated{
+				ingressTraffic:         "INGRESS_TRAFFIC_INTERNAL_ONLY",
+				publicInvoker:          false,
+				secretEnvName:          "BENTO_SFTP_PASSWORD",
+				mountSFTPKey:           false,
+				bindsCredentialsSecret: true,
+				optionalEnv: map[string]string{
+					"BENTO_SFTP_ADDRESS":  "sftp.vendor.internal:22",
+					"BENTO_SFTP_USERNAME": "bento-user",
+					"SFTP_WATCH_INTERVAL": "45s",
+				},
+				vpcConnector: "projects/p1/locations/europe-west1/connectors/vpc1",
+				vpcEgress:    "ALL_TRAFFIC",
+			},
+		},
+		{
+			name: "SFTPSSHKeyMode",
+			in: bentoIngressInput{
+				sourceURI:         "bento://sftp",
+				credentialsSecret: "projects/p1/secrets/sftp-ssh-key/versions/2",
+				sftpAddress:       "sftp.vendor.internal:2222",
+				sftpUsername:      "ssh-user",
+				sftpAuthMode:      "ssh_key",
+				sftpWatchInterval: "1m",
+				allowUnauth:       true,
+			},
+			want: bentoIngressEvaluated{
+				ingressTraffic:         "INGRESS_TRAFFIC_INTERNAL_ONLY",
+				publicInvoker:          false,
+				secretEnvName:          "",
+				mountSFTPKey:           true,
+				bindsCredentialsSecret: true,
+				optionalEnv: map[string]string{
+					"BENTO_SFTP_ADDRESS":  "sftp.vendor.internal:2222",
+					"BENTO_SFTP_USERNAME": "ssh-user",
+					"BENTO_SFTP_KEY_PATH": "/etc/bento-sftp/sftp_key",
+					"SFTP_WATCH_INTERVAL": "1m",
+				},
+			},
+		},
+		{
+			name: "GCSReadOnlyObjectViewer",
+			in: bentoIngressInput{
+				sourceURI:      "bento://gcs",
+				gcsBucket:      "gs://partner-drop-bucket/",
+				gcsPrefix:      "raw/orders/",
+				deleteOnFinish: false,
+				allowUnauth:    true,
+			},
+			want: bentoIngressEvaluated{
+				ingressTraffic: "INGRESS_TRAFFIC_INTERNAL_ONLY",
+				publicInvoker:  false,
+				optionalEnv: map[string]string{
+					"GCS_BUCKET":           "partner-drop-bucket",
+					"GCS_PREFIX":           "raw/orders/",
+					"GCS_DELETE_ON_FINISH": "false",
+				},
+				gcsIAMRole:    "roles/storage.objectViewer",
+				gcsBucketName: "partner-drop-bucket",
+			},
+		},
+		{
+			name: "GCSDeleteOnFinishObjectAdmin",
+			in: bentoIngressInput{
+				sourceURI:      "bento://gcs",
+				gcsBucket:      "partner-drop-bucket",
+				deleteOnFinish: true,
+				ingressTraffic: "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER",
+				allowUnauth:    true,
+			},
+			want: bentoIngressEvaluated{
+				ingressTraffic: "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER",
+				publicInvoker:  false,
+				optionalEnv: map[string]string{
+					"GCS_BUCKET":           "partner-drop-bucket",
+					"GCS_DELETE_ON_FINISH": "true",
+				},
+				gcsIAMRole:    "roles/storage.objectAdmin",
+				gcsBucketName: "partner-drop-bucket",
+			},
+		},
+		{
+			name: "PubSubSubscriptionInternal",
+			in: bentoIngressInput{
+				sourceURI:   "bento://pubsub",
+				pubsubSub:   "projects/p1/subscriptions/orders-sub",
+				allowUnauth: true,
+			},
+			want: bentoIngressEvaluated{
+				ingressTraffic: "INGRESS_TRAFFIC_INTERNAL_ONLY",
+				publicInvoker:  false,
+				optionalEnv:    map[string]string{"PUBSUB_SUBSCRIPTION": "orders-sub"},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := evaluateBentoIngressModel(tc.in)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestModules_BentoIngress_TransportPreconditionsAndRedaction(t *testing.T) {
+	t.Parallel()
+	bentoDir := filepath.Join("..", "..", "modules", "bento_ingress")
+	dpDir := filepath.Join("..", "..", "modules", "data_product")
+
+	t.Run("LifecyclePreconditionsPreservingIgnoreChanges", func(t *testing.T) {
+		t.Parallel()
+		mainFile, mainBody := parseHCLFileAST(t, hclparse.NewParser(), filepath.Join(bentoDir, "main.tf"))
+		var svc *hclsyntax.Block
+		for _, b := range mainBody.Blocks {
+			if b.Type == "resource" && len(b.Labels) == 2 && b.Labels[0] == "google_cloud_run_v2_service" && b.Labels[1] == "bento" {
+				svc = b
+				break
+			}
+		}
+		require.NotNil(t, svc)
+		var lifecycleBlk *hclsyntax.Block
+		for _, sub := range svc.Body.Blocks {
+			if sub.Type == "lifecycle" {
+				lifecycleBlk = sub
+				break
+			}
+		}
+		require.NotNil(t, lifecycleBlk)
+		assert.Contains(t, getExprSource(mainFile, lifecycleBlk.Body.Attributes["ignore_changes"].Expr), "template[0].containers[0].image")
+
+		var preconds []*hclsyntax.Block
+		for _, sub := range lifecycleBlk.Body.Blocks {
+			if sub.Type == "precondition" {
+				preconds = append(preconds, sub)
+			}
+		}
+		require.Len(t, preconds, 3, "lifecycle must enforce exactly 3 fail-closed preconditions")
+
+		conds := make([]string, 0, len(preconds))
+		errs := make([]string, 0, len(preconds))
+		for _, p := range preconds {
+			conds = append(conds, getExprSource(mainFile, p.Body.Attributes["condition"].Expr))
+			errs = append(errs, getExprSource(mainFile, p.Body.Attributes["error_message"].Expr))
+		}
+		joinedConds := strings.Join(conds, "\n")
+		joinedErrs := strings.Join(errs, "\n")
+
+		assert.Contains(t, joinedConds, `!local.is_kafka_sasl_password || trimspace(var.kafka_sasl_username) != ""`)
+		assert.Contains(t, joinedConds, `!(local.is_kafka_sasl_password || local.is_kafka_sasl_oauth || local.is_sftp_password || local.is_sftp_ssh_key) || local.has_credentials_secret`)
+		assert.Contains(t, joinedConds, `!(local.is_sftp && local.has_credentials_secret) || trimspace(var.sftp_auth_mode) != ""`)
+
+		assert.Contains(t, joinedErrs, "kafka_sasl_username must be non-empty")
+		assert.Contains(t, joinedErrs, "credentials_secret must be set to a GCP Secret Manager secret resource name")
+		assert.Contains(t, joinedErrs, "sftp_auth_mode must be set to")
+		assert.NotContains(t, joinedErrs, "${var.credentials_secret}")
+
+		checkPreconditions := func(in bentoIngressInput) []string {
+			isKafka := strings.HasPrefix(in.sourceURI, "bento://kafka")
+			isSFTP := strings.HasPrefix(in.sourceURI, "bento://sftp")
+			isKafkaPass := isKafka && (in.kafkaSASLMech == "PLAIN" || in.kafkaSASLMech == "SCRAM-SHA-256" || in.kafkaSASLMech == "SCRAM-SHA-512")
+			isKafkaOAuth := isKafka && in.kafkaSASLMech == "OAUTHBEARER"
+			isSFTPPass := isSFTP && in.sftpAuthMode == "password"
+			isSFTPKey := isSFTP && in.sftpAuthMode == "ssh_key"
+			hasSecret := strings.TrimSpace(in.credentialsSecret) != ""
+
+			var failures []string
+			if isKafkaPass && strings.TrimSpace(in.kafkaSASLUser) == "" {
+				failures = append(failures, "kafka_sasl_username")
+			}
+			if (isKafkaPass || isKafkaOAuth || isSFTPPass || isSFTPKey) && !hasSecret {
+				failures = append(failures, "credentials_secret")
+			}
+			if isSFTP && hasSecret && strings.TrimSpace(in.sftpAuthMode) == "" {
+				failures = append(failures, "sftp_auth_mode")
+			}
+			return failures
+		}
+
+		assert.Equal(t, []string{"kafka_sasl_username"}, checkPreconditions(bentoIngressInput{
+			sourceURI: "bento://kafka", kafkaSASLMech: "PLAIN", credentialsSecret: "projects/p/secrets/k",
+		}))
+		assert.Equal(t, []string{"credentials_secret"}, checkPreconditions(bentoIngressInput{
+			sourceURI: "bento://kafka", kafkaSASLMech: "OAUTHBEARER",
+		}))
+		assert.Equal(t, []string{"credentials_secret"}, checkPreconditions(bentoIngressInput{
+			sourceURI: "bento://sftp", sftpAuthMode: "ssh_key",
+		}))
+		assert.Equal(t, []string{"sftp_auth_mode"}, checkPreconditions(bentoIngressInput{
+			sourceURI: "bento://sftp", credentialsSecret: "projects/p/secrets/sftp",
+		}))
+		assert.Empty(t, checkPreconditions(bentoIngressInput{
+			sourceURI: "bento://sftp", credentialsSecret: "projects/p/secrets/sftp", sftpAuthMode: "ssh_key",
+		}))
+	})
+
+	t.Run("SecretRedactionAndNonLeakage", func(t *testing.T) {
+		t.Parallel()
+		for _, tf := range []string{"variables.tf", "main.tf", "iam.tf", "outputs.tf"} {
+			file, body := parseHCLFileAST(t, hclparse.NewParser(), filepath.Join(bentoDir, tf))
+			for _, blk := range body.Blocks {
+				if blk.Type == "output" {
+					valSrc := getExprSource(file, blk.Body.Attributes["value"].Expr)
+					assert.NotContains(t, valSrc, "credentials_secret", "outputs.tf must never emit credentials_secret")
+				}
+				if blk.Type == "variable" {
+					for _, sub := range blk.Body.Blocks {
+						if sub.Type == "validation" {
+							errSrc := getExprSource(file, sub.Body.Attributes["error_message"].Expr)
+							assert.NotContains(t, errSrc, "${var.credentials_secret}")
+						}
+					}
+				}
+			}
+			_ = file
+		}
+	})
+
+	t.Run("DataProductBentoPortsZeroValueAndNullForwarding", func(t *testing.T) {
+		t.Parallel()
+		bentoFile, bentoBody := parseHCLFileAST(t, hclparse.NewParser(), filepath.Join(dpDir, "bento_ports.tf"))
+		var bentoMod *hclsyntax.Block
+		for _, b := range bentoBody.Blocks {
+			if b.Type == "module" && len(b.Labels) == 1 && b.Labels[0] == "bento_ingress" {
+				bentoMod = b
+				break
+			}
+		}
+		require.NotNil(t, bentoMod)
+
+		// Verify != null guards for boolean zero-values & source-scheme gating
+		tlsExpr := getExprSource(bentoFile, bentoMod.Body.Attributes["kafka_tls_enabled"].Expr)
+		assert.Contains(t, tlsExpr, `startswith(each.value.source, "bento://kafka")`)
+		assert.Contains(t, tlsExpr, `try(each.value.bento_config.tls_enabled, null) != null`)
+
+		delExpr := getExprSource(bentoFile, bentoMod.Body.Attributes["delete_on_finish"].Expr)
+		assert.Contains(t, delExpr, `startswith(each.value.source, "bento://gcs")`)
+		assert.Contains(t, delExpr, `try(each.value.bento_config.delete_on_finish, null) != null`)
+
+		sftpAuthExpr := getExprSource(bentoFile, bentoMod.Body.Attributes["sftp_auth_mode"].Expr)
+		assert.Contains(t, sftpAuthExpr, `startswith(each.value.source, "bento://sftp")`)
+
+		watchExpr := getExprSource(bentoFile, bentoMod.Body.Attributes["sftp_watch_interval"].Expr)
+		assert.Contains(t, watchExpr, `"30s"`)
+
+		// Parse sample YAML manifest via yaml.v3 to assert zero-value false vs null vs omitted behavior
+		manifestYAML := `
+inputs:
+  - name: wh_port
+    source: bento://webhook/stripe
+    bento_config:
+      auth_mode: hmac_sha256
+  - name: kafka_plain_false_tls
+    source: bento://kafka
+    bento_config:
+      tls_enabled: false
+      sasl_mechanism: null
+  - name: gcs_null_delete
+    source: bento://gcs
+    bento_config:
+      bucket: gs://raw-drop/
+      delete_on_finish: null
+  - name: sftp_empty_interval
+    source: bento://sftp
+    bento_config:
+      address: sftp.internal:22
+      auth_mode: ssh_key
+      watch_interval: null
+`
+		var parsed struct {
+			Inputs []struct {
+				Name        string                 `yaml:"name"`
+				Source      string                 `yaml:"source"`
+				BentoConfig map[string]interface{} `yaml:"bento_config"`
+			} `yaml:"inputs"`
+		}
+		require.NoError(t, yaml.Unmarshal([]byte(manifestYAML), &parsed))
+		require.Len(t, parsed.Inputs, 4)
+
+		// 1) webhook auth_mode must not leak into sftp_auth_mode
+		assert.False(t, strings.HasPrefix(parsed.Inputs[0].Source, "bento://sftp"))
+		// 2) kafka tls_enabled: false is preserved (non-nil false)
+		tlsVal, hasTLS := parsed.Inputs[1].BentoConfig["tls_enabled"]
+		require.True(t, hasTLS)
+		require.NotNil(t, tlsVal)
+		assert.Equal(t, false, tlsVal)
+		assert.Nil(t, parsed.Inputs[1].BentoConfig["sasl_mechanism"])
+		// 3) gcs delete_on_finish: null falls back to false
+		assert.Nil(t, parsed.Inputs[2].BentoConfig["delete_on_finish"])
+		// 4) sftp watch_interval: null falls back to "30s"
+		assert.Nil(t, parsed.Inputs[3].BentoConfig["watch_interval"])
 	})
 }

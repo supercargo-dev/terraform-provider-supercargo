@@ -20,9 +20,9 @@ resource "google_secret_manager_secret_iam_member" "bento_config_accessor" {
   depends_on = [google_service_account.bento]
 }
 
-# Least-privilege Secret Manager IAM: conditional webhook HMAC secret (stripped of /versions/...)
+# Least-privilege Secret Manager IAM: conditional transport secret (stripped of /versions/...)
 resource "google_secret_manager_secret_iam_member" "webhook_secret_accessor" {
-  count     = local.has_credentials_secret ? 1 : 0
+  count     = local.binds_credentials_secret ? 1 : 0
   project   = var.project_id
   secret_id = local.credentials_secret_iam_id
   role      = "roles/secretmanager.secretAccessor"
@@ -67,9 +67,19 @@ resource "google_pubsub_subscription_iam_member" "bento_pubsub_subscriber" {
   depends_on = [google_service_account.bento]
 }
 
-# Cloud Run invoker IAM: public only for webhook ports when allow_unauthenticated_webhook = true and no explicit authorized_invokers
+# Least-privilege GCS bucket IAM when source is bento://gcs
+resource "google_storage_bucket_iam_member" "bento_gcs_accessor" {
+  count  = local.is_gcs && local.gcs_bucket_name != "" ? 1 : 0
+  bucket = local.gcs_bucket_name
+  role   = var.delete_on_finish ? "roles/storage.objectAdmin" : "roles/storage.objectViewer"
+  member = "serviceAccount:${local.service_account_email}"
+
+  depends_on = [google_service_account.bento]
+}
+
+# Cloud Run invoker IAM: public only for webhook and browser ports when allow_unauthenticated_webhook = true and no explicit authorized_invokers
 resource "google_cloud_run_v2_service_iam_member" "webhook_public_invoker" {
-  count    = local.is_webhook && var.allow_unauthenticated_webhook && length(local.normalized_authorized_invokers) == 0 ? 1 : 0
+  count    = (local.is_webhook || local.is_browser) && var.allow_unauthenticated_webhook && length(local.normalized_authorized_invokers) == 0 ? 1 : 0
   project  = var.project_id
   location = var.region
   name     = google_cloud_run_v2_service.bento.name

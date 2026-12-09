@@ -31,13 +31,13 @@ variable "name_suffix" {
 }
 
 variable "source_uri" {
-  description = "Declarative Bento input URI (bento://webhook[/<provider>], bento://kafka, or bento://pubsub)."
+  description = "Declarative Bento input URI (bento://webhook[/<provider>], bento://browser, bento://kafka, bento://sftp, bento://gcs, or bento://pubsub)."
   type        = string
   default     = "bento://webhook"
 
   validation {
     condition     = startswith(var.source_uri, "bento://")
-    error_message = "source_uri must begin with bento:// (e.g. bento://webhook/stripe, bento://kafka, or bento://pubsub)."
+    error_message = "source_uri must begin with bento:// (e.g. bento://webhook/stripe, bento://browser, bento://kafka, bento://sftp, bento://gcs, or bento://pubsub)."
   }
 }
 
@@ -54,7 +54,7 @@ variable "bento_config_yaml" {
 }
 
 variable "credentials_secret" {
-  description = "Optional GCP Secret Manager resource name (<secret> or projects/<project>/secrets/<secret>[/versions/<ver>]) injected as BENTO_WEBHOOK_SECRET."
+  description = "Optional GCP Secret Manager resource name (<secret> or projects/<project>/secrets/<secret>[/versions/<ver>]) bound per transport (BENTO_WEBHOOK_SECRET, BENTO_KAFKA_PASSWORD, BENTO_KAFKA_TOKEN, BENTO_SFTP_PASSWORD, or mounted at /etc/bento-sftp/sftp_key)."
   type        = string
   default     = ""
 }
@@ -95,7 +95,7 @@ variable "deletion_protection" {
 }
 
 variable "ingress_traffic" {
-  description = "Optional Cloud Run ingress override. Defaults to INGRESS_TRAFFIC_ALL for bento://webhook* and INGRESS_TRAFFIC_INTERNAL_ONLY otherwise."
+  description = "Optional Cloud Run ingress override. Defaults to INGRESS_TRAFFIC_ALL for bento://webhook* and bento://browser, and INGRESS_TRAFFIC_INTERNAL_ONLY for bento://kafka, bento://sftp, bento://gcs, and bento://pubsub."
   type        = string
   default     = ""
 }
@@ -152,6 +152,125 @@ variable "kafka_consumer_group" {
   description = "Kafka consumer group injected as KAFKA_CONSUMER_GROUP."
   type        = string
   default     = ""
+}
+
+variable "kafka_tls_enabled" {
+  description = "Whether TLS is enabled for bento://kafka connections (injected as KAFKA_TLS_ENABLED)."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "kafka_sasl_mechanism" {
+  description = "Kafka SASL mechanism (\"\", \"none\", \"PLAIN\", \"SCRAM-SHA-256\", \"SCRAM-SHA-512\", or \"OAUTHBEARER\")."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = contains(["", "none", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512", "OAUTHBEARER"], var.kafka_sasl_mechanism)
+    error_message = "kafka_sasl_mechanism must be empty or one of: none, PLAIN, SCRAM-SHA-256, SCRAM-SHA-512, OAUTHBEARER."
+  }
+}
+
+variable "kafka_sasl_username" {
+  description = "Kafka SASL username injected as BENTO_KAFKA_USERNAME when kafka_sasl_mechanism is PLAIN, SCRAM-SHA-256, or SCRAM-SHA-512."
+  type        = string
+  default     = ""
+  nullable    = false
+}
+
+variable "sftp_address" {
+  description = "SFTP server host:port endpoint injected as BENTO_SFTP_ADDRESS for bento://sftp ports."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = var.sftp_address == "" || can(regex("^(\\[[0-9a-fA-F:]+\\]|[a-zA-Z0-9.-]+):[0-9]{1,5}$", var.sftp_address))
+    error_message = "sftp_address must be empty or a valid host:port endpoint (e.g. sftp.example.com:22)."
+  }
+}
+
+variable "sftp_username" {
+  description = "SFTP login username injected as BENTO_SFTP_USERNAME for bento://sftp ports."
+  type        = string
+  default     = ""
+  nullable    = false
+}
+
+variable "sftp_auth_mode" {
+  description = "SFTP authentication mode (\"\", \"ssh_key\", or \"password\")."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = contains(["", "ssh_key", "password"], var.sftp_auth_mode)
+    error_message = "sftp_auth_mode must be empty or one of: ssh_key, password."
+  }
+}
+
+variable "sftp_watch_interval" {
+  description = "Polling interval for bento://sftp directory watching (positive Go duration, e.g. 30s, 5m)."
+  type        = string
+  default     = "30s"
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$", var.sftp_watch_interval)) && !can(regex("^(0+(\\.0+)?(ns|us|µs|ms|s|m|h))+$", var.sftp_watch_interval))
+    error_message = "sftp_watch_interval must be a positive Go duration string (e.g. 30s, 5m)."
+  }
+}
+
+variable "gcs_bucket" {
+  description = "GCS bucket name (or gs://bucket URI) for bento://gcs ports."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = var.gcs_bucket == "" || can(regex("^(gs://)?[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]/?$", var.gcs_bucket))
+    error_message = "gcs_bucket must be empty or a valid GCS bucket name (or gs://bucket URI)."
+  }
+}
+
+variable "gcs_prefix" {
+  description = "Optional GCS object prefix injected as GCS_PREFIX for bento://gcs ports."
+  type        = string
+  default     = ""
+  nullable    = false
+}
+
+variable "delete_on_finish" {
+  description = "Whether Bento deletes processed GCS objects after publishing (controls GCS_DELETE_ON_FINISH and roles/storage.objectAdmin vs objectViewer)."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "vpc_connector_id" {
+  description = "Optional Serverless VPC Access connector resource ID for private Kafka/SFTP egress."
+  type        = string
+  default     = ""
+  nullable    = false
+
+  validation {
+    condition     = var.vpc_connector_id == "" || !can(regex("\\s", var.vpc_connector_id))
+    error_message = "vpc_connector_id must not contain whitespace."
+  }
+}
+
+variable "vpc_egress" {
+  description = "Cloud Run VPC egress mode when vpc_connector_id is set (PRIVATE_RANGES_ONLY or ALL_TRAFFIC)."
+  type        = string
+  default     = "PRIVATE_RANGES_ONLY"
+  nullable    = false
+
+  validation {
+    condition     = contains(["PRIVATE_RANGES_ONLY", "ALL_TRAFFIC"], var.vpc_egress)
+    error_message = "vpc_egress must be one of: PRIVATE_RANGES_ONLY, ALL_TRAFFIC."
+  }
 }
 
 variable "pubsub_subscription" {
