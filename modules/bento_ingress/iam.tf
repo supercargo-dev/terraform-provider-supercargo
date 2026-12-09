@@ -20,9 +20,9 @@ resource "google_secret_manager_secret_iam_member" "bento_config_accessor" {
   depends_on = [google_service_account.bento]
 }
 
-# Least-privilege Secret Manager IAM: conditional webhook HMAC secret (stripped of /versions/...)
+# Least-privilege Secret Manager IAM: conditional transport secret (stripped of /versions/...)
 resource "google_secret_manager_secret_iam_member" "webhook_secret_accessor" {
-  count     = local.has_credentials_secret ? 1 : 0
+  count     = local.binds_credentials_secret ? 1 : 0
   project   = var.project_id
   secret_id = local.credentials_secret_iam_id
   role      = "roles/secretmanager.secretAccessor"
