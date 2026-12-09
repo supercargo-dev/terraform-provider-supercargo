@@ -63,8 +63,8 @@ module "bento_ingress" {
   gcs_bucket                   = startswith(each.value.source, "bento://gcs") ? (try(each.value.bento_config.bucket, null) != null ? tostring(each.value.bento_config.bucket) : (try(each.value.bento_config.gcs_bucket, null) != null ? tostring(each.value.bento_config.gcs_bucket) : "")) : ""
   gcs_prefix                   = startswith(each.value.source, "bento://gcs") ? (try(each.value.bento_config.prefix, null) != null ? tostring(each.value.bento_config.prefix) : (try(each.value.bento_config.gcs_prefix, null) != null ? tostring(each.value.bento_config.gcs_prefix) : "")) : ""
   delete_on_finish             = startswith(each.value.source, "bento://gcs") && try(each.value.bento_config.delete_on_finish, null) != null ? each.value.bento_config.delete_on_finish : false
-  vpc_connector_id             = try(trimspace(tostring(each.value.bento_config.vpc_connector_id)), "") != "" ? tostring(each.value.bento_config.vpc_connector_id) : ""
-  vpc_egress                   = try(trimspace(tostring(each.value.bento_config.vpc_egress)), "") != "" ? tostring(each.value.bento_config.vpc_egress) : "PRIVATE_RANGES_ONLY"
+  vpc_connector_id             = try(trimspace(tostring(each.value.bento_config.vpc_connector_id)), "") != "" ? tostring(each.value.bento_config.vpc_connector_id) : var.bento_vpc_connector_id
+  vpc_egress                   = try(trimspace(tostring(each.value.bento_config.vpc_egress)), "") != "" ? tostring(each.value.bento_config.vpc_egress) : var.bento_vpc_egress
   pubsub_subscription          = try(each.value.bento_config.subscription, "")
   max_instances                = var.max_instances
   deletion_protection          = var.bento_deletion_protection

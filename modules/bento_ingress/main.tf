@@ -23,9 +23,10 @@ locals {
   is_sftp         = startswith(var.source_uri, "bento://sftp")
   is_gcs          = startswith(var.source_uri, "bento://gcs")
   is_pubsub       = startswith(var.source_uri, "bento://pubsub")
-  ingress_traffic = var.ingress_traffic != "" ? var.ingress_traffic : (local.is_webhook ? "INGRESS_TRAFFIC_ALL" : "INGRESS_TRAFFIC_INTERNAL_ONLY")
+  ingress_traffic = var.ingress_traffic != "" ? var.ingress_traffic : ((local.is_webhook || local.is_browser) ? "INGRESS_TRAFFIC_ALL" : "INGRESS_TRAFFIC_INTERNAL_ONLY")
 
-  # Transport normalization and auth mode classification
+  # Transport normalization, VPC connector, and auth mode classification
+  has_vpc_connector      = trimspace(var.vpc_connector_id) != ""
   gcs_bucket_name        = trimsuffix(trimprefix(trimspace(var.gcs_bucket), "gs://"), "/")
   is_kafka_sasl_password = local.is_kafka && contains(["PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512"], var.kafka_sasl_mechanism)
   is_kafka_sasl_oauth    = local.is_kafka && var.kafka_sasl_mechanism == "OAUTHBEARER"
@@ -131,6 +132,7 @@ resource "google_cloud_run_v2_service" "bento" {
     google_secret_manager_secret_iam_member.bento_config_accessor,
     google_secret_manager_secret_version.bento_config,
     google_secret_manager_secret_iam_member.webhook_secret_accessor,
+    google_storage_bucket_iam_member.bento_gcs_accessor,
     google_pubsub_topic_iam_member.bento_clean_publisher,
     google_pubsub_topic_iam_member.bento_dlq_publisher,
     google_project_iam_member.bento_logging,
@@ -144,6 +146,14 @@ resource "google_cloud_run_v2_service" "bento" {
     scaling {
       min_instance_count = 0
       max_instance_count = var.max_instances
+    }
+
+    dynamic "vpc_access" {
+      for_each = local.has_vpc_connector ? [trimspace(var.vpc_connector_id)] : []
+      content {
+        connector = vpc_access.value
+        egress    = var.vpc_egress
+      }
     }
 
     volumes {
@@ -271,5 +281,20 @@ resource "google_cloud_run_v2_service" "bento" {
       client,
       client_version,
     ]
+
+    precondition {
+      condition     = !local.is_kafka_sasl_password || trimspace(var.kafka_sasl_username) != ""
+      error_message = "kafka_sasl_username must be non-empty when source_uri is bento://kafka and kafka_sasl_mechanism is PLAIN, SCRAM-SHA-256, or SCRAM-SHA-512."
+    }
+
+    precondition {
+      condition     = !(local.is_kafka_sasl_password || local.is_kafka_sasl_oauth || local.is_sftp_password || local.is_sftp_ssh_key) || local.has_credentials_secret
+      error_message = "credentials_secret must be set to a GCP Secret Manager secret resource name when Kafka SASL or SFTP authentication (password or ssh_key) is enabled."
+    }
+
+    precondition {
+      condition     = !(local.is_sftp && local.has_credentials_secret) || trimspace(var.sftp_auth_mode) != ""
+      error_message = "sftp_auth_mode must be set to \"password\" or \"ssh_key\" when credentials_secret is provided for bento://sftp."
+    }
   }
 }
