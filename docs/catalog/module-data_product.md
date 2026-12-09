@@ -58,6 +58,8 @@ module "data_product" {
 | `bento_deletion_protection` | `bool` | `false` | no | Whether to enable Cloud Run deletion protection on Bento ingress services. |
 | `bento_hmac_reject_burst_threshold` | `number` | `50` | no | Threshold of HTTP 401 HMAC rejections per 60s alignment period triggering Bento webhook burst alerts. |
 | `bento_image` | `string` | `"ghcr.io/supercargo-dev/supercargo-bento:latest"` | no | Container image URI for Bento ingress Cloud Run services. |
+| `bento_vpc_connector_id` | `string` | `""` | no | Default Serverless VPC Access connector resource ID forwarded to Bento ingress ports when manifest bento_config.vpc_connector_id is omitted or empty. |
+| `bento_vpc_egress` | `string` | `"PRIVATE_RANGES_ONLY"` | no | Default Cloud Run VPC egress mode forwarded to Bento ingress ports when manifest bento_config.vpc_egress is omitted or empty (PRIVATE_RANGES_ONLY or ALL_TRAFFIC). |
 | `bigquery_dataset_id` | `string` | `""` | no | The BigQuery dataset ID where the table should be created |
 | `bigquery_deletion_protection` | `bool` | `true` | no | Whether to enable deletion protection on BigQuery tables |
 | `conditional_consumer_grants` | `map(object({ members = list(string) expiration = string role = optional(string, "roles/bigquery.dataViewer") }))` | `{}` | no | Map of time-bounded conditional IAM grants applied to compiled public BigQuery output views with request.time < timestamp(expiration). |
