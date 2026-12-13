@@ -1,0 +1,19 @@
+apiVersion: supercargo.dev/v1
+kind: DataProduct
+meta:
+  urn: urn:supercargo:hub:product:starter-orders
+  name: Starter Orders
+  version: "1.0.0"
+  owner:
+    team_name: platform-starter
+output_ports:
+  - name: starter_orders
+    urn: urn:supercargo:hub:port:starter-orders
+    contract:
+      urn: urn:supercargo:hub:contract:starter-orders
+      version: "1.0.0"
+      path: contracts/starter_orders.yaml
+    physical:
+      bigquery:
+        dataset: starter_orders
+        partition_by: event_timestamp

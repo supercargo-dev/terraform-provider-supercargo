@@ -21,6 +21,8 @@
 - `data_product/`: Provisions an end-to-end Data Product with declarative Pub/Sub streaming, Bento webhook/event ingress, and DLT batch ingestion.
 - `bento_ingress/`: Provisions scale-to-zero Cloud Run v2 Bento ingress services with `/etc/bento` Secret Manager mounting, least-privilege IAM, Clean/DLQ Pub/Sub topics, and GCP-label-safe monitoring alerts.
 - `analytics_runner/`: Provisions Cloud Run v2 Job and Cloud Scheduler trigger for autonomous transformation pipelines (dbt, SQLMesh) in BigQuery.
+- `bootstrap_platform/`: Stage-1 turnkey pure-Google blueprint provisioning Hub, Vault, KMS, WIF, Vault BigQuery dataset (`token_mappings`), and split-project/single-project IAM with zero `supercargo` provider dependencies.
+- `bootstrap_application/`: Stage-2 turnkey application blueprint registering the initial `supercargo_team`, BigQuery KMS decrypter connection, and starter Data Product Gateway with Hub/Vault/KMS IAM bindings.
 
 ## BC-7 Breaking Change & Migration Guide
 

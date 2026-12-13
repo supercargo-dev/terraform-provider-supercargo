@@ -1,0 +1,26 @@
+[
+  {
+    "name": "order_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Unique identifier for the starter order event"
+  },
+  {
+    "name": "customer_id",
+    "type": "STRING",
+    "mode": "REQUIRED",
+    "description": "Customer identifier for the starter order"
+  },
+  {
+    "name": "order_total_cents",
+    "type": "INT64",
+    "mode": "REQUIRED",
+    "description": "Order total expressed in integer minor currency units"
+  },
+  {
+    "name": "event_timestamp",
+    "type": "TIMESTAMP",
+    "mode": "REQUIRED",
+    "description": "Event creation timestamp used for BigQuery partitioning"
+  }
+]

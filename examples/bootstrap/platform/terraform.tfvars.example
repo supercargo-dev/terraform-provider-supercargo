@@ -1,0 +1,12 @@
+# Stage 1 Platform Bootstrap — Minimum Single-Project Configuration
+control_project_id = "my-gcp-project"
+region             = "europe-west1"
+github_repository  = "my-org/my-data-repo"
+
+# Optional Split-Project Override:
+# data_project_id = "my-data-project"
+
+# Optional Production Hardening:
+# environment                  = "prod"
+# telemetry_identity_salt      = "replace-with-32-plus-char-random-secret"
+# bigquery_deletion_protection = true

@@ -1,0 +1,5 @@
+# Stage 2 Application Bootstrap — Remote State Mode
+platform_state_bucket = "my-supercargo-tfstate"
+
+# Optional Team Members (appended alongside Stage-1 wif_service_account):
+# team_members = ["alice@example.com"]
