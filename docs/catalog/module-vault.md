@@ -24,7 +24,6 @@ flowchart LR
 ```terraform
 module "vault" {
   source = "github.com/supercargo-dev/terraform-provider-supercargo//modules/vault"
-  gateway_service_account_email = var.gateway_service_account_email
   image                    = var.image
   project_id               = var.project_id
   project_number           = var.project_number
@@ -39,13 +38,14 @@ module "vault" {
 | `auth_enforce` | `bool` | `true` | no | Whether to enforce OIDC authentication (Shadow Mode if false) |
 | `authorized_invokers` | `list(string)` | `[]` | no | List of IAM members authorized to invoke the vault directly |
 | `authorized_tokenizer_sa` | `string` | `""` | no | Authorized tokenizer service account email |
+| `create_gateway_bindings` | `bool` | `true` | no | Whether to create KMS and Cloud Run invoker IAM bindings for the Gateway service account |
 | `crypto_key_name` | `string` | `"supercargo-vault-master-key"` | no | The name of the Cloud KMS CryptoKey for the Vault master key. Defaults to 'supercargo-vault-master-key'. |
 | `custom_audiences` | `list(string)` | `[]` | no | List of custom audiences to accept for OIDC |
 | `enable_monitoring` | `bool` | `true` | no | Whether to enable Cloud Monitoring alerts for Vault |
 | `enable_search_hash_pam` | `bool` | `false` | no | Whether to provision a GCP PAM JIT entitlement for Vault SearchHash operations. |
 | `enforce_search_justification` | `bool` | `true` | no | Whether Vault SearchHash requires an explicit ticket_id justification on every request. |
 | `force_deploy_trigger` | `string` | `"static"` | no | A value that, when changed, triggers a new Cloud Run revision (e.g. git SHA or image digest). Use 'latest' or a fixed value for idempotency. |
-| `gateway_service_account_email` | `string` | *required* | no | The service account email of the Ingestion Gateway |
+| `gateway_service_account_email` | `string` | `""` | no | The service account email of the Ingestion Gateway |
 | `image` | `string` | *required* | no | The container image to deploy |
 | `ingress_type` | `string` | `"INGRESS_TRAFFIC_INTERNAL_ONLY"` | no | The ingress type for the Cloud Run service |
 | `key_rotation_period` | `string` | `"2592000s"` | no | The rotation period for the Cloud KMS master key (e.g. '2592000s' for 30 days). |

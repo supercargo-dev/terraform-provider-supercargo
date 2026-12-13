@@ -609,9 +609,9 @@ func TestModules_Bootstrap_Stage2Contracts_AST(t *testing.T) {
 			OutputPorts []struct {
 				Name     string `yaml:"name"`
 				Contract struct {
-					URN      string `yaml:"urn"`
-					Version  string `yaml:"version"`
-					Path     string `yaml:"path"`
+					URN     string `yaml:"urn"`
+					Version string `yaml:"version"`
+					Path    string `yaml:"path"`
 				} `yaml:"contract"`
 			} `yaml:"output_ports"`
 		}
