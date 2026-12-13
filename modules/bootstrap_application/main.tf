@@ -63,8 +63,6 @@ module "starter_data_product" {
   domain                       = var.domain
   cost_center                  = var.cost_center
   labels                       = var.labels
-
-  depends_on = [supercargo_team.initial]
 }
 
 resource "google_cloud_run_v2_service_iam_member" "gateway_hub_invoker" {
@@ -73,6 +71,8 @@ resource "google_cloud_run_v2_service_iam_member" "gateway_hub_invoker" {
   name     = var.hub_service_name
   role     = "roles/run.invoker"
   member   = "serviceAccount:${module.starter_data_product.service_account_email}"
+
+  depends_on = [module.starter_data_product, supercargo_team.initial]
 }
 
 resource "google_cloud_run_v2_service_iam_member" "gateway_vault_invoker" {
@@ -81,6 +81,8 @@ resource "google_cloud_run_v2_service_iam_member" "gateway_vault_invoker" {
   name     = var.vault_service_name
   role     = "roles/run.invoker"
   member   = "serviceAccount:${module.starter_data_product.service_account_email}"
+
+  depends_on = [module.starter_data_product, supercargo_team.initial]
 
   lifecycle {
     precondition {
@@ -94,4 +96,6 @@ resource "google_kms_crypto_key_iam_member" "gateway_kms_user" {
   crypto_key_id = var.master_key_id
   role          = "roles/cloudkms.cryptoKeyEncrypterDecrypter"
   member        = "serviceAccount:${module.starter_data_product.service_account_email}"
+
+  depends_on = [module.starter_data_product, supercargo_team.initial]
 }

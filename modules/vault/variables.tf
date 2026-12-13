@@ -43,6 +43,7 @@ variable "gateway_service_account_email" {
   type        = string
   description = "The service account email of the Ingestion Gateway"
   default     = ""
+  nullable    = false
 }
 
 variable "create_gateway_bindings" {

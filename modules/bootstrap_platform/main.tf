@@ -1,6 +1,7 @@
 locals {
-  resolved_data_project_id = trimspace(var.data_project_id) != "" ? trimspace(var.data_project_id) : var.control_project_id
-  is_split_project         = local.resolved_data_project_id != var.control_project_id
+  control_project_id       = trimspace(var.control_project_id)
+  resolved_data_project_id = trimspace(var.data_project_id) != "" ? trimspace(var.data_project_id) : local.control_project_id
+  is_split_project         = local.resolved_data_project_id != local.control_project_id
   is_prod_env              = contains(["prod", "production"], lower(trimspace(var.environment)))
   starter_gateway_sa_email = "gateway-${var.starter_product_slug}@${local.resolved_data_project_id}.iam.gserviceaccount.com"
   hub_oidc_audience        = trimspace(var.hub_oidc_audience) != "" ? trimspace(var.hub_oidc_audience) : "supercargo-hub-${var.environment}"
@@ -8,10 +9,10 @@ locals {
   vault_image_uri          = "${var.region}-docker.pkg.dev/${var.supercargo_image_project_id}/vault/vault:${var.vault_image_tag}"
 
   wif_sa_id            = "github-actions-wif"
-  wif_sa_email         = "${local.wif_sa_id}@${var.control_project_id}.iam.gserviceaccount.com"
-  hub_runtime_sa_email = "hub-runtime-sa@${var.control_project_id}.iam.gserviceaccount.com"
+  wif_sa_email         = "${local.wif_sa_id}@${local.control_project_id}.iam.gserviceaccount.com"
+  hub_runtime_sa_email = "hub-runtime-sa@${local.control_project_id}.iam.gserviceaccount.com"
 
-  wif_target_projects = toset(distinct([var.control_project_id, local.resolved_data_project_id]))
+  wif_target_projects = toset(distinct([local.control_project_id, local.resolved_data_project_id]))
 
   normalized_additional_hub_invokers = [
     for m in var.additional_hub_invokers : (
@@ -61,7 +62,7 @@ locals {
 }
 
 data "google_project" "control" {
-  project_id = var.control_project_id
+  project_id = local.control_project_id
 }
 
 resource "google_project_service" "platform_apis" {
@@ -73,7 +74,7 @@ resource "google_project_service" "platform_apis" {
     "pubsub.googleapis.com",
   ])
 
-  project            = var.control_project_id
+  project            = local.control_project_id
   service            = each.key
   disable_on_destroy = false
 }
@@ -98,7 +99,7 @@ resource "google_project_service" "split_data_project_apis" {
 
 resource "google_pubsub_topic" "control_plane" {
   name       = "supercargo-control-plane-${var.environment}"
-  project    = var.control_project_id
+  project    = local.control_project_id
   depends_on = [google_project_service.platform_apis]
 }
 
@@ -111,7 +112,7 @@ resource "random_password" "telemetry_identity_salt" {
 module "gh_wif" {
   source = "../gh-wif"
 
-  project_id         = var.control_project_id
+  project_id         = local.control_project_id
   repository         = trimspace(var.github_repository)
   service_account_id = local.wif_sa_id
 
@@ -121,11 +122,11 @@ module "gh_wif" {
 module "hub" {
   source = "../hub"
 
-  project_id                    = var.control_project_id
+  project_id                    = local.control_project_id
   project_number                = data.google_project.control.number
   region                        = var.region
   environment                   = var.environment
-  firestore_project_id          = var.control_project_id
+  firestore_project_id          = local.control_project_id
   image_project_id              = var.supercargo_image_project_id
   hub_image_tag                 = var.hub_image_tag
   shovel_image_tag              = var.shovel_image_tag
@@ -150,7 +151,7 @@ module "hub" {
 module "vault" {
   source = "../vault"
 
-  project_id                    = var.control_project_id
+  project_id                    = local.control_project_id
   project_number                = data.google_project.control.number
   region                        = var.region
   image                         = local.vault_image_uri
@@ -169,7 +170,7 @@ module "vault" {
 }
 
 resource "google_bigquery_dataset" "supercargo_vault" {
-  project                    = var.control_project_id
+  project                    = local.control_project_id
   dataset_id                 = "supercargo_vault"
   location                   = var.region
   delete_contents_on_destroy = !var.bigquery_deletion_protection
@@ -182,14 +183,14 @@ resource "google_bigquery_dataset" "supercargo_vault" {
       error_message = "telemetry_identity_salt must be explicitly provided and must not be empty or 'supercargo-default-salt' when environment is 'prod' or 'production'."
     }
     precondition {
-      condition     = trimspace(var.platform_trust_team) != local.wif_sa_email && !contains(var.additional_tokenizer_sas, local.wif_sa_email)
+      condition     = lower(trimprefix(trimspace(var.platform_trust_team), "serviceAccount:")) != lower(local.wif_sa_email) && !contains([for sa in var.additional_tokenizer_sas : lower(trimprefix(trimspace(sa), "serviceAccount:"))], lower(local.wif_sa_email))
       error_message = "WIF deployment service account must never be bound to platform_trust_team or additional_tokenizer_sas."
     }
   }
 }
 
 resource "google_bigquery_table" "token_mappings" {
-  project             = var.control_project_id
+  project             = local.control_project_id
   dataset_id          = google_bigquery_dataset.supercargo_vault.dataset_id
   table_id            = "token_mappings"
   deletion_protection = var.bigquery_deletion_protection
@@ -236,7 +237,7 @@ resource "google_bigquery_table" "token_mappings" {
 }
 
 resource "google_bigquery_dataset_iam_member" "vault_sa_bq_editor" {
-  project    = var.control_project_id
+  project    = local.control_project_id
   dataset_id = google_bigquery_dataset.supercargo_vault.dataset_id
   role       = "roles/bigquery.dataEditor"
   member     = "serviceAccount:${module.vault.vault_service_account_email}"

@@ -108,6 +108,9 @@ func TestModules_Bootstrap_VaultToggle_AST(t *testing.T) {
 		gwDefault, ok := bootstrapAttrExpr(file, gwBlock.Body, "default")
 		require.True(t, ok, "gateway_service_account_email must have a default value")
 		assert.Equal(t, `""`, gwDefault)
+		gwNullable, ok := bootstrapAttrExpr(file, gwBlock.Body, "nullable")
+		require.True(t, ok, "gateway_service_account_email must set nullable = false")
+		assert.Equal(t, "false", gwNullable)
 	})
 
 	t.Run("ConditionalGatewayBindingsAndEnvPreserved", func(t *testing.T) {
@@ -298,6 +301,11 @@ func TestModules_Bootstrap_Stage1Security_AST(t *testing.T) {
 		invokersSrc := bootstrapBlockSource(varFile, invokersBlk)
 		assert.Contains(t, invokersSrc, "allUsers")
 		assert.Contains(t, invokersSrc, "allAuthenticatedUsers")
+
+		repoBlk := findBootstrapBlock(varBody, "variable", "github_repository")
+		require.NotNil(t, repoBlk)
+		repoSrc := bootstrapBlockSource(varFile, repoBlk)
+		assert.Contains(t, repoSrc, `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 	})
 
 	t.Run("MainSecurityWiringAndIsolation", func(t *testing.T) {
@@ -320,6 +328,8 @@ func TestModules_Bootstrap_Stage1Security_AST(t *testing.T) {
 		assert.Contains(t, dsSrc, "precondition")
 		assert.Contains(t, dsSrc, "is_prod_env")
 		assert.Contains(t, dsSrc, "supercargo-default-salt")
+		assert.Contains(t, dsSrc, `lower(trimprefix(trimspace(var.platform_trust_team), "serviceAccount:"))`)
+		assert.Contains(t, dsSrc, `lower(trimprefix(trimspace(sa), "serviceAccount:"))`)
 
 		// token_mappings clustering and schema
 		tblBlk := findBootstrapBlock(mainBody, "resource", "google_bigquery_table", "token_mappings")
@@ -388,10 +398,11 @@ func TestModules_Bootstrap_Stage1Topology_AST(t *testing.T) {
 	mainFile, mainBody := parseBootstrapHCLFile(t, "../../modules/bootstrap_platform/main.tf")
 	locals := bootstrapLocalsMap(mainFile, mainBody)
 
+	assert.Equal(t, "trimspace(var.control_project_id)", locals["control_project_id"])
 	assert.Contains(t, locals["resolved_data_project_id"], "var.data_project_id")
-	assert.Contains(t, locals["resolved_data_project_id"], "var.control_project_id")
-	assert.Equal(t, "local.resolved_data_project_id != var.control_project_id", locals["is_split_project"])
-	assert.Equal(t, "toset(distinct([var.control_project_id, local.resolved_data_project_id]))", locals["wif_target_projects"])
+	assert.Contains(t, locals["resolved_data_project_id"], "local.control_project_id")
+	assert.Equal(t, "local.resolved_data_project_id != local.control_project_id", locals["is_split_project"])
+	assert.Equal(t, "toset(distinct([local.control_project_id, local.resolved_data_project_id]))", locals["wif_target_projects"])
 
 	splitAPIs := findBootstrapBlock(mainBody, "resource", "google_project_service", "split_data_project_apis")
 	require.NotNil(t, splitAPIs)
@@ -488,9 +499,8 @@ func TestModules_Bootstrap_Stage2Contracts_AST(t *testing.T) {
 		dpSrcExpr, ok := bootstrapAttrExpr(mainFile, dpBlk.Body, "source")
 		require.True(t, ok)
 		assert.Equal(t, `"../data_product"`, dpSrcExpr)
-		dpDeps, ok := bootstrapAttrExpr(mainFile, dpBlk.Body, "depends_on")
-		require.True(t, ok)
-		assert.Contains(t, dpDeps, "supercargo_team.initial")
+		_, hasDPDeps := bootstrapAttrExpr(mainFile, dpBlk.Body, "depends_on")
+		assert.False(t, hasDPDeps, "module.starter_data_product must not set depends_on (prevents plan-time deferral of data.supercargo_data_product.this)")
 		dpAuth, ok := bootstrapAttrExpr(mainFile, dpBlk.Body, "auth_enforce")
 		require.True(t, ok)
 		assert.Equal(t, "true", dpAuth)
@@ -516,6 +526,20 @@ func TestModules_Bootstrap_Stage2Contracts_AST(t *testing.T) {
 		require.NotNil(t, kmsUser)
 		kmsUserRole, _ := bootstrapAttrExpr(mainFile, kmsUser.Body, "role")
 		assert.Equal(t, `"roles/cloudkms.cryptoKeyEncrypterDecrypter"`, kmsUserRole)
+
+		for _, target := range []struct {
+			name string
+			blk  *hclsyntax.Block
+		}{
+			{name: "gateway_hub_invoker", blk: hubInvoker},
+			{name: "gateway_vault_invoker", blk: vaultInvoker},
+			{name: "gateway_kms_user", blk: kmsUser},
+		} {
+			depsExpr, ok := bootstrapAttrExpr(mainFile, target.blk.Body, "depends_on")
+			require.True(t, ok, "%s must declare depends_on", target.name)
+			assert.Contains(t, depsExpr, "module.starter_data_product", "%s must wait for module.starter_data_product", target.name)
+			assert.Contains(t, depsExpr, "supercargo_team.initial", "%s must depend on supercargo_team.initial", target.name)
+		}
 
 		_, outBody := parseBootstrapHCLFile(t, "../../modules/bootstrap_application/outputs.tf")
 		declared := make(map[string]bool)
@@ -637,7 +661,12 @@ func TestModules_Bootstrap_Stage2Contracts_AST(t *testing.T) {
 
 func TestModules_Bootstrap_TerraformFmtAndValidate(t *testing.T) {
 	tfBin, err := exec.LookPath("terraform")
-	require.NoError(t, err, "terraform CLI must be installed in PATH")
+	if err != nil {
+		if os.Getenv("TF_BOOTSTRAP_VALIDATE") != "1" {
+			t.Skip("terraform CLI not found in PATH and TF_BOOTSTRAP_VALIDATE != 1; skipping terraform fmt/validate")
+		}
+		require.NoError(t, err, "terraform CLI must be installed in PATH")
+	}
 
 	targets := []string{
 		"../../modules/vault",
