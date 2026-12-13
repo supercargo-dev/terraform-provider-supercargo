@@ -114,9 +114,10 @@ resource "google_kms_crypto_key_iam_member" "vault_sa_binding" {
 }
 
 resource "google_kms_crypto_key_iam_member" "gateway_sa_binding" {
+  count         = var.create_gateway_bindings && trimspace(var.gateway_service_account_email) != "" ? 1 : 0
   crypto_key_id = google_kms_crypto_key.master_key.id
   role          = "roles/cloudkms.cryptoKeyEncrypterDecrypter"
-  member        = "serviceAccount:${var.gateway_service_account_email}"
+  member        = "serviceAccount:${trimspace(var.gateway_service_account_email)}"
 }
 
 resource "google_project_iam_member" "vault_firestore_user" {
@@ -326,11 +327,12 @@ resource "google_cloud_run_v2_service" "vault" {
 }
 
 resource "google_cloud_run_v2_service_iam_member" "gateway_invoker" {
+  count    = var.create_gateway_bindings && trimspace(var.gateway_service_account_email) != "" ? 1 : 0
   name     = google_cloud_run_v2_service.vault.name
   location = google_cloud_run_v2_service.vault.location
   project  = google_cloud_run_v2_service.vault.project
   role     = "roles/run.invoker"
-  member   = "serviceAccount:${var.gateway_service_account_email}"
+  member   = "serviceAccount:${trimspace(var.gateway_service_account_email)}"
 }
 
 resource "google_cloud_run_v2_service_iam_member" "additional_invokers" {

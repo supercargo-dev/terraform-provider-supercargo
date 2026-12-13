@@ -42,6 +42,13 @@ variable "ingress_type" {
 variable "gateway_service_account_email" {
   type        = string
   description = "The service account email of the Ingestion Gateway"
+  default     = ""
+}
+
+variable "create_gateway_bindings" {
+  type        = bool
+  description = "Whether to create KMS and Cloud Run invoker IAM bindings for the Gateway service account"
+  default     = true
 }
 
 variable "oidc_audience" {
