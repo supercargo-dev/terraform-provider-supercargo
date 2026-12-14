@@ -1,8 +1,10 @@
 package provider
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -14,6 +16,8 @@ import (
 	"github.com/supercargo-dev/terraform-provider-supercargo/internal/hub"
 	"github.com/supercargo-dev/terraform-provider-supercargo/internal/manifest"
 )
+
+const maxPaginationPages = 1000
 
 var (
 	_ datasource.DataSource              = &supercargoSharedPlaneProductsDataSource{}
@@ -264,21 +268,52 @@ func (d *supercargoSharedPlaneProductsDataSource) Read(ctx context.Context, req 
 		projectID = strings.TrimSpace(data.ProjectID.ValueString())
 	}
 
-	hubResp, err := d.client.HubClient.ListSharedPlaneProducts(ctx, &hubv1.ListSharedPlaneProductsRequest{
-		Domain:            domainFilter,
-		ProvisioningState: stateFilter,
-	})
-	if err != nil {
-		resp.Diagnostics.AddError(
-			"Error Listing Shared-Plane Products",
-			fmt.Sprintf("Could not list shared-plane products from Hub: %s\n\nRemediation Hint: Verify OIDC identity token, audience, or Hub reachability.", scrubSharedPlaneError(err)),
-		)
-		return
-	}
-
 	var protoProducts []*hubv1.SharedPlaneProduct
-	if hubResp != nil {
-		protoProducts = hubResp.GetProducts()
+	seenPageTokens := map[string]struct{}{"": {}}
+	pageToken := ""
+
+	for page := 0; ; page++ {
+		if page >= maxPaginationPages {
+			resp.Diagnostics.AddError(
+				"Error Listing Shared-Plane Products",
+				fmt.Sprintf("Could not list shared-plane products from Hub: exceeded maximum pagination limit of %d pages\n\nRemediation Hint: Narrow the domain or provisioning_state filter, or inspect Hub pagination cursor state.", maxPaginationPages),
+			)
+			return
+		}
+
+		hubResp, err := d.client.HubClient.ListSharedPlaneProducts(ctx, &hubv1.ListSharedPlaneProductsRequest{
+			Domain:            domainFilter,
+			ProvisioningState: stateFilter,
+			PageToken:         pageToken,
+		})
+		if err != nil {
+			resp.Diagnostics.AddError(
+				"Error Listing Shared-Plane Products",
+				fmt.Sprintf("Could not list shared-plane products from Hub: %s\n\nRemediation Hint: Verify OIDC identity token, audience, or Hub reachability.", scrubSharedPlaneError(err)),
+			)
+			return
+		}
+
+		if hubResp != nil {
+			protoProducts = append(protoProducts, hubResp.GetProducts()...)
+		}
+
+		nextToken := ""
+		if hubResp != nil {
+			nextToken = hubResp.GetNextPageToken()
+		}
+		if nextToken == "" {
+			break
+		}
+		if _, seen := seenPageTokens[nextToken]; seen {
+			resp.Diagnostics.AddError(
+				"Error Listing Shared-Plane Products",
+				fmt.Sprintf("Could not list shared-plane products from Hub: %s\n\nRemediation Hint: Verify OIDC identity token, audience, or Hub pagination cursor stability.", scrubSharedPlaneError(fmt.Errorf("pagination cycle detected: duplicate next_page_token %q", nextToken))),
+			)
+			return
+		}
+		seenPageTokens[nextToken] = struct{}{}
+		pageToken = nextToken
 	}
 
 	productModels := make([]sharedPlaneProductModel, 0, len(protoProducts))
@@ -296,6 +331,7 @@ func (d *supercargoSharedPlaneProductsDataSource) Read(ctx context.Context, req 
 		}
 		productModels = append(productModels, m)
 	}
+	sortSharedPlaneProducts(productModels)
 
 	productsList, listDiags := types.ListValueFrom(ctx, sharedPlaneProductObjectType, productModels)
 	resp.Diagnostics.Append(listDiags...)
@@ -378,6 +414,33 @@ func buildSharedPlaneProductModel(ctx context.Context, p *hubv1.SharedPlaneProdu
 	pushInvokerSA := validation.SharedPushInvokerSAEmail(domain, resolvedProjectID)
 	rawTopic := validation.SharedRawTopicName(domain)
 
+	contractsByURN := make(map[string]*hubv1.DataContract, len(p.GetContracts()))
+	for _, c := range p.GetContracts() {
+		if c != nil && c.GetMeta() != nil && c.GetMeta().GetUrn() != "" {
+			if _, exists := contractsByURN[c.GetMeta().GetUrn()]; !exists {
+				contractsByURN[c.GetMeta().GetUrn()] = c
+			}
+		}
+	}
+
+	inPortByName := make(map[string]*hubv1.InputPort, len(mf.GetInputPorts()))
+	inPortByURN := make(map[string]*hubv1.InputPort, len(mf.GetInputPorts()))
+	for _, ip := range mf.GetInputPorts() {
+		if ip == nil {
+			continue
+		}
+		if ip.GetName() != "" {
+			inPortByName[ip.GetName()] = ip
+		}
+		inURN := ip.GetContractUrn()
+		if ip.GetContract() != nil && ip.GetContract().GetUrn() != "" {
+			inURN = ip.GetContract().GetUrn()
+		}
+		if inURN != "" {
+			inPortByURN[inURN] = ip
+		}
+	}
+
 	specs := p.GetInternalTables()
 	tableModels := make([]sharedPlaneTableModel, 0, len(specs))
 	for _, spec := range specs {
@@ -393,6 +456,23 @@ func buildSharedPlaneProductModel(ctx context.Context, p *hubv1.SharedPlaneProdu
 			tableID = strings.TrimSpace(spec.GetRecordName())
 		}
 		bqSchemaJSON := strings.TrimSpace(spec.GetBqSchemaJson())
+		if bqSchemaJSON == "" {
+			if contract, ok := contractsByURN[spec.GetContractUrn()]; ok {
+				inPort := inPortByName[spec.GetInputPortName()]
+				if inPort == nil {
+					inPort = inPortByURN[spec.GetContractUrn()]
+				}
+				portOpts, err := manifest.ResolvePortSchemaOptions(mf, nil, inPort, contract.GetMeta().GetLabels(), contract.GetMeta().GetUrn(), manifest.SchemaOptions{})
+				if err != nil {
+					return sharedPlaneProductModel{}, fmt.Errorf("product %q contract %q: %w", urn, spec.GetContractUrn(), err)
+				}
+				compiled, err := manifest.ProtoFieldsToBigQueryJSON(contract.GetSchema(), portOpts)
+				if err != nil {
+					return sharedPlaneProductModel{}, fmt.Errorf("product %q contract %q: %w", urn, spec.GetContractUrn(), err)
+				}
+				bqSchemaJSON = compiled
+			}
+		}
 		tableModels = append(tableModels, sharedPlaneTableModel{
 			InputPortName: types.StringValue(spec.GetInputPortName()),
 			ContractUrn:   types.StringValue(spec.GetContractUrn()),
@@ -402,6 +482,7 @@ func buildSharedPlaneProductModel(ctx context.Context, p *hubv1.SharedPlaneProdu
 			BQSchemaJSON:  types.StringValue(bqSchemaJSON),
 		})
 	}
+	sortSharedPlaneTables(tableModels)
 
 	tablesList, diags := types.ListValueFrom(ctx, sharedPlaneTableObjectType, tableModels)
 	if diags.HasError() {
@@ -429,4 +510,28 @@ func resolveSharedPlaneProjectID(mf *hubv1.ProductManifest, defaultProjectID str
 		}
 	}
 	return strings.TrimSpace(defaultProjectID)
+}
+
+func sortSharedPlaneProducts(products []sharedPlaneProductModel) {
+	slices.SortFunc(products, func(a, b sharedPlaneProductModel) int {
+		if c := cmp.Compare(a.Domain.ValueString(), b.Domain.ValueString()); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Slug.ValueString(), b.Slug.ValueString()); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.URN.ValueString(), b.URN.ValueString())
+	})
+}
+
+func sortSharedPlaneTables(tables []sharedPlaneTableModel) {
+	slices.SortFunc(tables, func(a, b sharedPlaneTableModel) int {
+		if c := cmp.Compare(a.InputPortName.ValueString(), b.InputPortName.ValueString()); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.ContractUrn.ValueString(), b.ContractUrn.ValueString()); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.TableID.ValueString(), b.TableID.ValueString())
+	})
 }
