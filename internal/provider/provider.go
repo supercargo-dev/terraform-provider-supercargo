@@ -130,6 +130,7 @@ func (p *SupercargoProvider) DataSources(ctx context.Context) []func() datasourc
 	return []func() datasource.DataSource{
 		NewSupercargoContractDataSource,
 		NewSupercargoDataProductDataSource,
+		NewSupercargoSharedPlaneProductsDataSource,
 	}
 }
 
