@@ -62,9 +62,17 @@ type supercargoOutputPortModel struct {
 	Materialization     types.String `tfsdk:"materialization"`
 	ViewQuery           types.String `tfsdk:"view_query"`
 	ViewSQL             types.String `tfsdk:"view_sql"`
+	SchemaJSON          types.String `tfsdk:"schema_json"`
 	Sensitivity         types.String `tfsdk:"sensitivity"`
 	AuthorizedRoles     types.List   `tfsdk:"authorized_roles"`
 	FirstLevelApprovers types.List   `tfsdk:"first_level_approvers"`
+	StorageFormat       types.String `tfsdk:"storage_format"`
+	ConnectionID        types.String `tfsdk:"connection_id"`
+	ConnectionShortID   types.String `tfsdk:"connection_short_id"`
+	ConnectionProject   types.String `tfsdk:"connection_project"`
+	ConnectionLocation  types.String `tfsdk:"connection_location"`
+	StorageURI          types.String `tfsdk:"storage_uri"`
+	IcebergBucket       types.String `tfsdk:"iceberg_bucket"`
 }
 
 var outputPortAttrTypes = map[string]attr.Type{
@@ -74,9 +82,17 @@ var outputPortAttrTypes = map[string]attr.Type{
 	"materialization":       types.StringType,
 	"view_query":            types.StringType,
 	"view_sql":              types.StringType,
+	"schema_json":           types.StringType,
 	"sensitivity":           types.StringType,
 	"authorized_roles":      types.ListType{ElemType: types.StringType},
 	"first_level_approvers": types.ListType{ElemType: types.StringType},
+	"storage_format":        types.StringType,
+	"connection_id":         types.StringType,
+	"connection_short_id":   types.StringType,
+	"connection_project":    types.StringType,
+	"connection_location":   types.StringType,
+	"storage_uri":           types.StringType,
+	"iceberg_bucket":        types.StringType,
 }
 
 var outputPortObjectType = types.ObjectType{
@@ -118,21 +134,35 @@ var pamEntitlementObjectType = types.ObjectType{
 }
 
 type supercargoInputPortModel struct {
-	Name       types.String `tfsdk:"name"`
-	URN        types.String `tfsdk:"urn"`
-	RecordName types.String `tfsdk:"record_name"`
-	TableName  types.String `tfsdk:"table_name"`
-	Source     types.String `tfsdk:"source"`
-	SchemaJSON types.String `tfsdk:"schema_json"`
+	Name               types.String `tfsdk:"name"`
+	URN                types.String `tfsdk:"urn"`
+	RecordName         types.String `tfsdk:"record_name"`
+	TableName          types.String `tfsdk:"table_name"`
+	Source             types.String `tfsdk:"source"`
+	SchemaJSON         types.String `tfsdk:"schema_json"`
+	StorageFormat      types.String `tfsdk:"storage_format"`
+	ConnectionID       types.String `tfsdk:"connection_id"`
+	ConnectionShortID  types.String `tfsdk:"connection_short_id"`
+	ConnectionProject  types.String `tfsdk:"connection_project"`
+	ConnectionLocation types.String `tfsdk:"connection_location"`
+	StorageURI         types.String `tfsdk:"storage_uri"`
+	IcebergBucket      types.String `tfsdk:"iceberg_bucket"`
 }
 
 var inputPortAttrTypes = map[string]attr.Type{
-	"name":        types.StringType,
-	"urn":         types.StringType,
-	"record_name": types.StringType,
-	"table_name":  types.StringType,
-	"source":      types.StringType,
-	"schema_json": types.StringType,
+	"name":                types.StringType,
+	"urn":                 types.StringType,
+	"record_name":         types.StringType,
+	"table_name":          types.StringType,
+	"source":              types.StringType,
+	"schema_json":         types.StringType,
+	"storage_format":      types.StringType,
+	"connection_id":       types.StringType,
+	"connection_short_id": types.StringType,
+	"connection_project":  types.StringType,
+	"connection_location": types.StringType,
+	"storage_uri":         types.StringType,
+	"iceberg_bucket":      types.StringType,
 }
 
 var inputPortObjectType = types.ObjectType{
@@ -333,6 +363,10 @@ func (d *supercargoDataProductDataSource) Schema(ctx context.Context, req dataso
 							MarkdownDescription: "Full GoogleSQL CREATE VIEW DDL statement.",
 							Computed:            true,
 						},
+						"schema_json": schema.StringAttribute{
+							MarkdownDescription: "BigQuery JSON schema for direct table outputs (empty for Authorized Views).",
+							Computed:            true,
+						},
 						"sensitivity": schema.StringAttribute{
 							MarkdownDescription: "Resolved maximum sensitivity tier (PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED).",
 							Computed:            true,
@@ -345,6 +379,34 @@ func (d *supercargoDataProductDataSource) Schema(ctx context.Context, req dataso
 						"first_level_approvers": schema.ListAttribute{
 							MarkdownDescription: "Producer governance approver team names from ODCS roles[].firstLevelApprovers.",
 							ElementType:         types.StringType,
+							Computed:            true,
+						},
+						"storage_format": schema.StringAttribute{
+							MarkdownDescription: "BigQuery physical storage format ('native' or 'iceberg').",
+							Computed:            true,
+						},
+						"connection_id": schema.StringAttribute{
+							MarkdownDescription: "Canonical BigLake Cloud Resource connection ID (projects/<p>/locations/<l>/connections/<id>) when storage_format is 'iceberg', empty otherwise.",
+							Computed:            true,
+						},
+						"connection_short_id": schema.StringAttribute{
+							MarkdownDescription: "Short ID of the BigLake Cloud Resource connection when storage_format is 'iceberg', empty otherwise.",
+							Computed:            true,
+						},
+						"connection_project": schema.StringAttribute{
+							MarkdownDescription: "GCP project ID of the BigLake Cloud Resource connection when storage_format is 'iceberg', empty otherwise.",
+							Computed:            true,
+						},
+						"connection_location": schema.StringAttribute{
+							MarkdownDescription: "GCP location of the BigLake Cloud Resource connection when storage_format is 'iceberg', empty otherwise.",
+							Computed:            true,
+						},
+						"storage_uri": schema.StringAttribute{
+							MarkdownDescription: "Trailing-slash-normalized GCS URI (gs://<bucket>[/<prefix>]) when storage_format is 'iceberg', empty otherwise.",
+							Computed:            true,
+						},
+						"iceberg_bucket": schema.StringAttribute{
+							MarkdownDescription: "GCS bucket name extracted from storage_uri when storage_format is 'iceberg', empty otherwise.",
 							Computed:            true,
 						},
 					},
@@ -435,6 +497,34 @@ func (d *supercargoDataProductDataSource) Schema(ctx context.Context, req dataso
 						},
 						"schema_json": schema.StringAttribute{
 							MarkdownDescription: "BigQuery physical schema JSON for base landing table with policy tags.",
+							Computed:            true,
+						},
+						"storage_format": schema.StringAttribute{
+							MarkdownDescription: "BigQuery physical storage format ('native' or 'iceberg').",
+							Computed:            true,
+						},
+						"connection_id": schema.StringAttribute{
+							MarkdownDescription: "Canonical BigLake Cloud Resource connection ID (projects/<p>/locations/<l>/connections/<id>) when storage_format is 'iceberg', empty otherwise.",
+							Computed:            true,
+						},
+						"connection_short_id": schema.StringAttribute{
+							MarkdownDescription: "Short ID of the BigLake Cloud Resource connection when storage_format is 'iceberg', empty otherwise.",
+							Computed:            true,
+						},
+						"connection_project": schema.StringAttribute{
+							MarkdownDescription: "GCP project ID of the BigLake Cloud Resource connection when storage_format is 'iceberg', empty otherwise.",
+							Computed:            true,
+						},
+						"connection_location": schema.StringAttribute{
+							MarkdownDescription: "GCP location of the BigLake Cloud Resource connection when storage_format is 'iceberg', empty otherwise.",
+							Computed:            true,
+						},
+						"storage_uri": schema.StringAttribute{
+							MarkdownDescription: "Trailing-slash-normalized GCS URI (gs://<bucket>[/<prefix>]) when storage_format is 'iceberg', empty otherwise.",
+							Computed:            true,
+						},
+						"iceberg_bucket": schema.StringAttribute{
+							MarkdownDescription: "GCS bucket name extracted from storage_uri when storage_format is 'iceberg', empty otherwise.",
 							Computed:            true,
 						},
 					},
@@ -792,12 +882,12 @@ func (d *supercargoDataProductDataSource) Read(ctx context.Context, req datasour
 	if foundLock && discoveredLockDir != "" {
 		data.LockDir = types.StringValue(discoveredLockDir)
 
-		compiledOutputs, err := manifest.LoadCompiledOutputs(discoveredLockDir, productSlug)
+		compiledOutputs, err := manifest.LoadCompiledOutputs(discoveredLockDir, productSlug, manifestExtras)
 		if err != nil {
 			if strings.Contains(err.Error(), "duplicate collision-resistant collection key") {
 				resp.Diagnostics.AddError(
 					"Duplicate Collection Key",
-					fmt.Sprintf("Error: %s\n\nRemediation Hint: Output and input port names must be unique within the data product manifest.", err),
+					fmt.Sprintf("Error: %s\n\nRemediation Hint: Output and input port names must be unique within the data product manifest.", maskBearerTokens(err.Error())),
 				)
 				return
 			}
@@ -827,6 +917,14 @@ func (d *supercargoDataProductDataSource) Read(ctx context.Context, req datasour
 			if resp.Diagnostics.HasError() {
 				return
 			}
+			storageFormat := strings.TrimSpace(out.StorageFormat)
+			if storageFormat == "" {
+				storageFormat = "native"
+			}
+			outSchemaJSON := ""
+			if mat == "table" {
+				outSchemaJSON = out.SchemaJSON
+			}
 			outputsMap[k] = supercargoOutputPortModel{
 				Name:                types.StringValue(out.Name),
 				URN:                 types.StringValue(out.URN),
@@ -834,9 +932,17 @@ func (d *supercargoDataProductDataSource) Read(ctx context.Context, req datasour
 				Materialization:     types.StringValue(mat),
 				ViewQuery:           types.StringValue(out.ViewQuery),
 				ViewSQL:             types.StringValue(out.ViewSQL),
+				SchemaJSON:          types.StringValue(outSchemaJSON),
 				Sensitivity:         types.StringValue(out.Sensitivity),
 				AuthorizedRoles:     rolesList,
 				FirstLevelApprovers: approversList,
+				StorageFormat:       types.StringValue(storageFormat),
+				ConnectionID:        types.StringValue(out.IcebergConnectionResourceName),
+				ConnectionShortID:   types.StringValue(out.IcebergConnectionShortID),
+				ConnectionProject:   types.StringValue(out.IcebergConnectionProject),
+				ConnectionLocation:  types.StringValue(out.IcebergConnectionLocation),
+				StorageURI:          types.StringValue(out.StorageURI),
+				IcebergBucket:       types.StringValue(out.IcebergBucket),
 			}
 		}
 
@@ -876,12 +982,12 @@ func (d *supercargoDataProductDataSource) Read(ctx context.Context, req datasour
 			}
 		}
 
-		compiledInputs, err := manifest.LoadCompiledInputs(discoveredLockDir, productSlug)
+		compiledInputs, err := manifest.LoadCompiledInputs(discoveredLockDir, productSlug, manifestExtras)
 		if err != nil {
 			if strings.Contains(err.Error(), "duplicate collision-resistant collection key") {
 				resp.Diagnostics.AddError(
 					"Duplicate Collection Key",
-					fmt.Sprintf("Error: %s\n\nRemediation Hint: Output and input port names must be unique within the data product manifest.", err),
+					fmt.Sprintf("Error: %s\n\nRemediation Hint: Output and input port names must be unique within the data product manifest.", maskBearerTokens(err.Error())),
 				)
 				return
 			}
@@ -890,13 +996,24 @@ func (d *supercargoDataProductDataSource) Read(ctx context.Context, req datasour
 		}
 
 		for k, in := range compiledInputs {
+			storageFormat := strings.TrimSpace(in.StorageFormat)
+			if storageFormat == "" {
+				storageFormat = "native"
+			}
 			inputsMap[k] = supercargoInputPortModel{
-				Name:       types.StringValue(in.Name),
-				URN:        types.StringValue(in.URN),
-				RecordName: types.StringValue(in.RecordName),
-				TableName:  types.StringValue(in.TableName),
-				Source:     types.StringValue(in.Source),
-				SchemaJSON: types.StringValue(in.SchemaJSON),
+				Name:               types.StringValue(in.Name),
+				URN:                types.StringValue(in.URN),
+				RecordName:         types.StringValue(in.RecordName),
+				TableName:          types.StringValue(in.TableName),
+				Source:             types.StringValue(in.Source),
+				SchemaJSON:         types.StringValue(in.SchemaJSON),
+				StorageFormat:      types.StringValue(storageFormat),
+				ConnectionID:       types.StringValue(in.IcebergConnectionResourceName),
+				ConnectionShortID:  types.StringValue(in.IcebergConnectionShortID),
+				ConnectionProject:  types.StringValue(in.IcebergConnectionProject),
+				ConnectionLocation: types.StringValue(in.IcebergConnectionLocation),
+				StorageURI:         types.StringValue(in.StorageURI),
+				IcebergBucket:      types.StringValue(in.IcebergBucket),
 			}
 		}
 	} else {

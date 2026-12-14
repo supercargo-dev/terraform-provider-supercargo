@@ -522,3 +522,26 @@ variable "labels" {
   }
 }
 
+variable "manage_iceberg_buckets" {
+  description = "Whether Supercargo should provision and manage GCS buckets referenced by BigLake Managed Iceberg ports."
+  type        = bool
+  default     = true
+}
+
+variable "manage_iceberg_connections" {
+  description = "Whether Supercargo should provision BigLake Cloud Resource connections and bind bucket-scoped storage IAM."
+  type        = bool
+  default     = true
+}
+
+variable "iceberg_archived_retention_days" {
+  description = "Retention period in days before archived non-current GCS object versions in managed Iceberg buckets are permanently deleted."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = var.iceberg_archived_retention_days >= 1 && floor(var.iceberg_archived_retention_days) == var.iceberg_archived_retention_days
+    error_message = "iceberg_archived_retention_days must be an integer greater than or equal to 1."
+  }
+}
+
