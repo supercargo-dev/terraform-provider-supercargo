@@ -486,7 +486,8 @@ func TestModules_SharedDomain_LandingTablesAndSubscriptions_AST(t *testing.T) {
 	mainBody := mainFile.Body.(*hclsyntax.Body)
 
 	locals := spLocalsMap(mainFile)
-	assert.Contains(t, locals["internal_datasets"], `replace(p.slug, "-", "_")}_internal`)
+	assert.Contains(t, locals["internal_datasets"], `replace(slug, "-", "_")}_internal`)
+	assert.Contains(t, locals["internal_datasets"], "p.slug => p...")
 	assert.Contains(t, locals["internal_tables"], "255")
 
 	intDS := spFindBlock(mainBody, "resource", "google_bigquery_dataset", "internal")
@@ -516,6 +517,7 @@ func TestModules_SharedDomain_LandingTablesAndSubscriptions_AST(t *testing.T) {
 
 	bqCfg := spFindNestedBlock(cleanBQ.Body, "bigquery_config")
 	require.NotNil(t, bqCfg)
+	assert.Contains(t, spExprString(mainFile.Bytes, bqCfg.Body.Attributes["table"].Expr), "google_bigquery_table.internal[each.key].dataset_id")
 	assert.Equal(t, "false", strings.TrimSpace(spExprString(mainFile.Bytes, bqCfg.Body.Attributes["write_metadata"].Expr)))
 	assert.Equal(t, "true", strings.TrimSpace(spExprString(mainFile.Bytes, bqCfg.Body.Attributes["drop_unknown_fields"].Expr)))
 	assert.Contains(t, spExprString(mainFile.Bytes, bqCfg.Body.Attributes["use_table_schema"].Expr), "var.bigquery_use_table_schema")

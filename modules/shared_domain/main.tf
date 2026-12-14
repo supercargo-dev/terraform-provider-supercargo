@@ -20,9 +20,9 @@ locals {
   resolved_products     = var.products != null ? var.products : (length(data.supercargo_shared_plane_products.this) > 0 ? data.supercargo_shared_plane_products.this[0].products : [])
 
   internal_datasets = {
-    for p in local.resolved_products : p.slug => {
-      slug       = p.slug
-      dataset_id = "${replace(p.slug, "-", "_")}_internal"
+    for slug, _ in { for p in local.resolved_products : p.slug => p... } : slug => {
+      slug       = slug
+      dataset_id = "${replace(slug, "-", "_")}_internal"
     }
   }
 
@@ -272,7 +272,7 @@ resource "google_pubsub_subscription" "clean_bq" {
   filter = "attributes.domain = \"${var.domain}\" AND attributes.product_slug = \"${each.value.product_slug}\" AND attributes.data_contract_id = \"${each.value.contract_urn}\""
 
   bigquery_config {
-    table               = "${var.project_id}.${each.value.dataset_id}.${google_bigquery_table.internal[each.key].table_id}"
+    table               = "${var.project_id}.${google_bigquery_table.internal[each.key].dataset_id}.${google_bigquery_table.internal[each.key].table_id}"
     use_topic_schema    = false
     use_table_schema    = var.bigquery_use_table_schema
     write_metadata      = false
