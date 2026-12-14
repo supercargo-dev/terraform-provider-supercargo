@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -1015,6 +1016,44 @@ func (d *supercargoDataProductDataSource) Read(ctx context.Context, req datasour
 				StorageURI:         types.StringValue(in.StorageURI),
 				IcebergBucket:      types.StringValue(in.IcebergBucket),
 			}
+		}
+
+		if location == "" {
+			outKeys := make([]string, 0, len(compiledOutputs))
+			for k := range compiledOutputs {
+				outKeys = append(outKeys, k)
+			}
+			sort.Strings(outKeys)
+			for _, k := range outKeys {
+				if loc := strings.TrimSpace(compiledOutputs[k].Location); loc != "" {
+					location = loc
+					break
+				}
+			}
+		}
+		if location == "" {
+			inKeys := make([]string, 0, len(compiledInputs))
+			for k := range compiledInputs {
+				inKeys = append(inKeys, k)
+			}
+			sort.Strings(inKeys)
+			for _, k := range inKeys {
+				if loc := strings.TrimSpace(compiledInputs[k].Location); loc != "" {
+					location = loc
+					break
+				}
+			}
+		}
+		if location == "" {
+			odpsLoc, err := manifest.LoadCompiledLocation(discoveredLockDir)
+			if err != nil {
+				resp.Diagnostics.AddError("Error Loading Compiled Location", fmt.Sprintf("Failed to load compiled location from lock directory %q: %s", discoveredLockDir, maskBearerTokens(err.Error())))
+				return
+			}
+			location = strings.TrimSpace(odpsLoc)
+		}
+		if location != "" {
+			data.Location = types.StringValue(location)
 		}
 	} else {
 		data.LockDir = types.StringNull()

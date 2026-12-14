@@ -151,12 +151,19 @@ func LoadManifestExtras(manifestPath string) ManifestExtras {
 	}
 	var raw struct {
 		OutputPorts []struct {
-			Name      string `yaml:"name"`
-			SourceRef string `yaml:"source_ref"`
+			Name         string `yaml:"name"`
+			SourceRef    string `yaml:"source_ref"`
+			SourceRefCam string `yaml:"sourceRef"`
 		} `yaml:"output_ports"`
+		OutputPortsCam []struct {
+			Name         string `yaml:"name"`
+			SourceRef    string `yaml:"source_ref"`
+			SourceRefCam string `yaml:"sourceRef"`
+		} `yaml:"outputPorts"`
 		Outputs []struct {
-			Name      string `yaml:"name"`
-			SourceRef string `yaml:"source_ref"`
+			Name         string `yaml:"name"`
+			SourceRef    string `yaml:"source_ref"`
+			SourceRefCam string `yaml:"sourceRef"`
 		} `yaml:"outputs"`
 		Transforms []struct {
 			Name          string   `yaml:"name"`
@@ -167,14 +174,21 @@ func LoadManifestExtras(manifestPath string) ManifestExtras {
 		return extras
 	}
 	outPorts := raw.OutputPorts
+	if len(outPorts) == 0 && len(raw.OutputPortsCam) > 0 {
+		outPorts = raw.OutputPortsCam
+	}
 	if len(outPorts) == 0 && len(raw.Outputs) > 0 {
 		outPorts = raw.Outputs
 	}
 	if len(outPorts) > 0 {
 		extras.OutputSourceRefs = make(map[string]string, len(outPorts))
 		for _, op := range outPorts {
-			if op.Name != "" && op.SourceRef != "" {
-				extras.OutputSourceRefs[op.Name] = op.SourceRef
+			srcRef := strings.TrimSpace(op.SourceRefCam)
+			if srcRef == "" {
+				srcRef = strings.TrimSpace(op.SourceRef)
+			}
+			if op.Name != "" && srcRef != "" {
+				extras.OutputSourceRefs[op.Name] = srcRef
 			}
 		}
 	}
@@ -1638,6 +1652,7 @@ type CompiledOutputPort struct {
 	ViewQuery                     string   `json:"view_query"`
 	ViewSQL                       string   `json:"view_sql"`
 	SchemaJSON                    string   `json:"schema_json,omitempty"`
+	Location                      string   `json:"location,omitempty"`
 	Sensitivity                   string   `json:"sensitivity,omitempty"`
 	AuthorizedRoles               []string `json:"authorized_roles,omitempty"`
 	FirstLevelApprovers           []string `json:"first_level_approvers,omitempty"`
@@ -1676,6 +1691,7 @@ type CompiledInputPort struct {
 	TableName                     string `json:"table_name"`
 	Source                        string `json:"source"`
 	SchemaJSON                    string `json:"schema_json"`
+	Location                      string `json:"location,omitempty"`
 	StorageFormat                 string `json:"storage_format"`
 	ConnectionID                  string `json:"connection_id,omitempty"`
 	IcebergConnectionResourceName string `json:"iceberg_connection_resource_name,omitempty"`
@@ -2401,6 +2417,7 @@ func readAndValidateODPSLock(lockDir string, extras ...ManifestExtras) (*validat
 		ownerDesc string
 	}
 	bySourceRef := make(map[string]siblingCheck, len(state.OrderedOutputs))
+	declaredInputIceberg := make(map[string]resolvedIcebergMetadata, len(state.OrderedInputs))
 	seenURIs := make(map[string]uriOwner, len(state.OrderedOutputs)+len(state.OrderedInputs))
 
 	for _, in := range state.OrderedInputs {
@@ -2421,6 +2438,7 @@ func readAndValidateODPSLock(lockDir string, extras ...ManifestExtras) (*validat
 				return nil, fmt.Errorf("[ERR_INVALID_ARGUMENT] input %q shares storage_uri %q with distinct BigLake table on %q", ScrubBearerTokens(in.Name), ScrubBearerTokens(meta.StorageURI), ScrubBearerTokens(prev.ownerDesc))
 			}
 			seenURIs[meta.StorageURI] = uriOwner{tableKey: tableKey, ownerDesc: in.Name}
+			declaredInputIceberg[in.Name] = meta
 			state.ResolvedInputIceberg[in.Name] = meta
 		}
 	}
@@ -2451,25 +2469,33 @@ func readAndValidateODPSLock(lockDir string, extras ...ManifestExtras) (*validat
 		}
 
 		if mat != "table" && !isTransformBacked && srcRef != "" {
+			if declaredInMeta, hasDeclaredIn := declaredInputIceberg[srcRef]; hasDeclaredIn {
+				if meta.StorageFormat == "native" {
+					if bq != nil {
+						return nil, fmt.Errorf("[ERR_INVALID_ARGUMENT] output %q and input %q share source_ref %q but declare inconsistent BigQuery storage settings (storage_format, connection_id, storage_uri)", ScrubBearerTokens(op.Name), ScrubBearerTokens(srcRef), ScrubBearerTokens(srcRef))
+					}
+					loc := meta.Location
+					meta = declaredInMeta
+					if loc != "" {
+						meta.Location = loc
+					}
+					state.ResolvedOutputIceberg[op.Name] = meta
+				} else if !sameBigQueryStorageConfig(declaredInMeta, meta) {
+					return nil, fmt.Errorf("[ERR_INVALID_ARGUMENT] output %q and input %q share source_ref %q but declare inconsistent BigQuery storage settings (storage_format, connection_id, storage_uri)", ScrubBearerTokens(op.Name), ScrubBearerTokens(srcRef), ScrubBearerTokens(srcRef))
+				}
+			}
 			if prev, exists := bySourceRef[srcRef]; exists {
-				if prev.meta.StorageFormat != meta.StorageFormat ||
-					prev.meta.ConnectionID != meta.ConnectionID ||
-					prev.meta.StorageURI != meta.StorageURI {
+				if !sameBigQueryStorageConfig(prev.meta, meta) {
 					return nil, fmt.Errorf("[ERR_INVALID_ARGUMENT] outputs %q and %q share source_ref %q but declare inconsistent BigQuery storage settings (storage_format, connection_id, storage_uri)", ScrubBearerTokens(prev.portName), ScrubBearerTokens(op.Name), ScrubBearerTokens(srcRef))
 				}
 			} else {
 				bySourceRef[srcRef] = siblingCheck{portName: op.Name, meta: meta}
 			}
 			if meta.StorageFormat == "iceberg" {
-				if existingInMeta, hasIn := state.ResolvedInputIceberg[srcRef]; hasIn {
-					if existingInMeta.StorageFormat != meta.StorageFormat ||
-						existingInMeta.ConnectionID != meta.ConnectionID ||
-						existingInMeta.StorageURI != meta.StorageURI {
-						return nil, fmt.Errorf("[ERR_INVALID_ARGUMENT] output %q and input %q share source_ref %q but declare inconsistent BigQuery storage settings (storage_format, connection_id, storage_uri)", ScrubBearerTokens(op.Name), ScrubBearerTokens(srcRef), ScrubBearerTokens(srcRef))
-					}
-				} else {
-					state.ResolvedInputIceberg[srcRef] = meta
+				if existingInMeta, hasIn := state.ResolvedInputIceberg[srcRef]; hasIn && !sameBigQueryStorageConfig(existingInMeta, meta) {
+					return nil, fmt.Errorf("[ERR_INVALID_ARGUMENT] output %q and input %q share source_ref %q but declare inconsistent BigQuery storage settings (storage_format, connection_id, storage_uri)", ScrubBearerTokens(op.Name), ScrubBearerTokens(srcRef), ScrubBearerTokens(srcRef))
 				}
+				state.ResolvedInputIceberg[srcRef] = meta
 			}
 		}
 
@@ -2491,6 +2517,97 @@ func readAndValidateODPSLock(lockDir string, extras ...ManifestExtras) (*validat
 	}
 
 	return state, nil
+}
+
+func sameBigQueryStorageConfig(a, b resolvedIcebergMetadata) bool {
+	return a.StorageFormat == b.StorageFormat &&
+		a.ConnectionID == b.ConnectionID &&
+		a.StorageURI == b.StorageURI
+}
+
+func effectivePortLocation(portLoc, lockLoc string) string {
+	if loc := strings.TrimSpace(portLoc); loc != "" {
+		return loc
+	}
+	return strings.TrimSpace(lockLoc)
+}
+
+// LoadCompiledLocation reads and validates dataproduct.odps.yaml in lockDir and returns the
+// resolved BigQuery location fallback (top-level odps.Location, or first non-empty port location).
+func LoadCompiledLocation(lockDir string) (string, error) {
+	state, err := readAndValidateODPSLock(lockDir)
+	if err != nil {
+		return "", err
+	}
+	if state == nil {
+		return "", nil
+	}
+	if state.Location != "" {
+		return state.Location, nil
+	}
+	for _, op := range state.OrderedOutputs {
+		if loc := strings.TrimSpace(state.ResolvedOutputIceberg[op.Name].Location); loc != "" {
+			return loc, nil
+		}
+	}
+	for _, in := range state.OrderedInputs {
+		if loc := strings.TrimSpace(state.ResolvedInputIceberg[in.Name].Location); loc != "" {
+			return loc, nil
+		}
+	}
+	return "", nil
+}
+
+func newCompiledOutputPort(portName, urn, lens, mat, viewQuery, viewSQL, schemaJSON string, meta compiledContractMeta, iceMeta resolvedIcebergMetadata, lockLoc string) *CompiledOutputPort {
+	storageFormat := iceMeta.StorageFormat
+	if storageFormat == "" {
+		storageFormat = "native"
+	}
+	return &CompiledOutputPort{
+		Name:                          portName,
+		URN:                           urn,
+		Lens:                          lens,
+		Materialization:               mat,
+		ViewQuery:                     viewQuery,
+		ViewSQL:                       viewSQL,
+		SchemaJSON:                    schemaJSON,
+		Location:                      effectivePortLocation(iceMeta.Location, lockLoc),
+		Sensitivity:                   meta.Sensitivity,
+		AuthorizedRoles:               meta.AuthorizedRoles,
+		FirstLevelApprovers:           meta.FirstLevelApprovers,
+		StorageFormat:                 storageFormat,
+		ConnectionID:                  iceMeta.ConnectionID,
+		IcebergConnectionResourceName: iceMeta.IcebergConnectionResourceName,
+		IcebergConnectionShortID:      iceMeta.IcebergConnectionShortID,
+		IcebergConnectionProject:      iceMeta.IcebergConnectionProject,
+		IcebergConnectionLocation:     iceMeta.IcebergConnectionLocation,
+		IcebergBucket:                 iceMeta.IcebergBucket,
+		StorageURI:                    iceMeta.StorageURI,
+	}
+}
+
+func newCompiledInputPort(portName, urn, recordName, source, schemaJSON string, iceMeta resolvedIcebergMetadata, lockLoc string) *CompiledInputPort {
+	storageFormat := iceMeta.StorageFormat
+	if storageFormat == "" {
+		storageFormat = "native"
+	}
+	return &CompiledInputPort{
+		Name:                          portName,
+		URN:                           urn,
+		RecordName:                    recordName,
+		TableName:                     recordName,
+		Source:                        source,
+		SchemaJSON:                    schemaJSON,
+		Location:                      effectivePortLocation(iceMeta.Location, lockLoc),
+		StorageFormat:                 storageFormat,
+		ConnectionID:                  iceMeta.ConnectionID,
+		IcebergConnectionResourceName: iceMeta.IcebergConnectionResourceName,
+		IcebergConnectionShortID:      iceMeta.IcebergConnectionShortID,
+		IcebergConnectionProject:      iceMeta.IcebergConnectionProject,
+		IcebergConnectionLocation:     iceMeta.IcebergConnectionLocation,
+		IcebergBucket:                 iceMeta.IcebergBucket,
+		StorageURI:                    iceMeta.StorageURI,
+	}
 }
 
 func readODPSOutputPorts(lockDir string) (string, []odpsOutputPort, map[string]odpsOutputPort) {
@@ -2851,11 +2968,7 @@ func LoadCompiledOutputs(lockDir, productSlug string, extras ...ManifestExtras) 
 			}
 		}
 
-		iceMeta, hasIce := odpsState.ResolvedOutputIceberg[portName]
-		storageFormat := "native"
-		if hasIce && iceMeta.StorageFormat != "" {
-			storageFormat = iceMeta.StorageFormat
-		}
+		iceMeta := odpsState.ResolvedOutputIceberg[portName]
 
 		mapKey := urn
 		if _, exists := outputs[mapKey]; exists {
@@ -2863,26 +2976,7 @@ func LoadCompiledOutputs(lockDir, productSlug string, extras ...ManifestExtras) 
 		}
 
 		seenOutputNames[portName] = true
-		outputs[mapKey] = &CompiledOutputPort{
-			Name:                          portName,
-			URN:                           urn,
-			Lens:                          lens,
-			Materialization:               mat,
-			ViewQuery:                     viewQuery,
-			ViewSQL:                       viewSQL,
-			SchemaJSON:                    schemaJSON,
-			Sensitivity:                   meta.Sensitivity,
-			AuthorizedRoles:               meta.AuthorizedRoles,
-			FirstLevelApprovers:           meta.FirstLevelApprovers,
-			StorageFormat:                 storageFormat,
-			ConnectionID:                  iceMeta.ConnectionID,
-			IcebergConnectionResourceName: iceMeta.IcebergConnectionResourceName,
-			IcebergConnectionShortID:      iceMeta.IcebergConnectionShortID,
-			IcebergConnectionProject:      iceMeta.IcebergConnectionProject,
-			IcebergConnectionLocation:     iceMeta.IcebergConnectionLocation,
-			IcebergBucket:                 iceMeta.IcebergBucket,
-			StorageURI:                    iceMeta.StorageURI,
-		}
+		outputs[mapKey] = newCompiledOutputPort(portName, urn, lens, mat, viewQuery, viewSQL, schemaJSON, meta, iceMeta, odpsState.Location)
 	}
 
 	for _, op := range odpsState.OrderedOutputs {
@@ -2910,11 +3004,7 @@ func LoadCompiledOutputs(lockDir, productSlug string, extras ...ManifestExtras) 
 			return nil, err
 		}
 
-		iceMeta, hasIce := odpsState.ResolvedOutputIceberg[op.Name]
-		storageFormat := "native"
-		if hasIce && iceMeta.StorageFormat != "" {
-			storageFormat = iceMeta.StorageFormat
-		}
+		iceMeta := odpsState.ResolvedOutputIceberg[op.Name]
 
 		mapKey := urn
 		if _, exists := outputs[mapKey]; exists {
@@ -2922,24 +3012,7 @@ func LoadCompiledOutputs(lockDir, productSlug string, extras ...ManifestExtras) 
 		}
 
 		seenOutputNames[op.Name] = true
-		outputs[mapKey] = &CompiledOutputPort{
-			Name:                          op.Name,
-			URN:                           urn,
-			Lens:                          lens,
-			Materialization:               "table",
-			SchemaJSON:                    schemaJSON,
-			Sensitivity:                   meta.Sensitivity,
-			AuthorizedRoles:               meta.AuthorizedRoles,
-			FirstLevelApprovers:           meta.FirstLevelApprovers,
-			StorageFormat:                 storageFormat,
-			ConnectionID:                  iceMeta.ConnectionID,
-			IcebergConnectionResourceName: iceMeta.IcebergConnectionResourceName,
-			IcebergConnectionShortID:      iceMeta.IcebergConnectionShortID,
-			IcebergConnectionProject:      iceMeta.IcebergConnectionProject,
-			IcebergConnectionLocation:     iceMeta.IcebergConnectionLocation,
-			IcebergBucket:                 iceMeta.IcebergBucket,
-			StorageURI:                    iceMeta.StorageURI,
-		}
+		outputs[mapKey] = newCompiledOutputPort(op.Name, urn, lens, "table", "", "", schemaJSON, meta, iceMeta, odpsState.Location)
 	}
 
 	return outputs, nil
@@ -3254,32 +3327,13 @@ func LoadCompiledInputs(lockDir, productSlug string, extras ...ManifestExtras) (
 			}
 
 			iceMeta := resolveInputIceberg(portName)
-			storageFormat := iceMeta.StorageFormat
-			if storageFormat == "" {
-				storageFormat = "native"
-			}
 
 			mapKey := urn
 			if _, exists := inputs[mapKey]; exists {
 				return nil, fmt.Errorf("duplicate collision-resistant collection key %q", mapKey)
 			}
 
-			inputs[mapKey] = &CompiledInputPort{
-				Name:                          portName,
-				URN:                           urn,
-				RecordName:                    recordName,
-				TableName:                     recordName,
-				Source:                        source,
-				SchemaJSON:                    schemaJSON,
-				StorageFormat:                 storageFormat,
-				ConnectionID:                  iceMeta.ConnectionID,
-				IcebergConnectionResourceName: iceMeta.IcebergConnectionResourceName,
-				IcebergConnectionShortID:      iceMeta.IcebergConnectionShortID,
-				IcebergConnectionProject:      iceMeta.IcebergConnectionProject,
-				IcebergConnectionLocation:     iceMeta.IcebergConnectionLocation,
-				IcebergBucket:                 iceMeta.IcebergBucket,
-				StorageURI:                    iceMeta.StorageURI,
-			}
+			inputs[mapKey] = newCompiledInputPort(portName, urn, recordName, source, schemaJSON, iceMeta, odpsState.Location)
 		}
 	} else if len(schemaFiles) > 0 {
 		seen := make(map[string]struct{})
@@ -3299,32 +3353,13 @@ func LoadCompiledInputs(lockDir, productSlug string, extras ...ManifestExtras) (
 			}
 
 			iceMeta := resolveInputIceberg(recName)
-			storageFormat := iceMeta.StorageFormat
-			if storageFormat == "" {
-				storageFormat = "native"
-			}
 
 			mapKey := urn
 			if _, exists := inputs[mapKey]; exists {
 				return nil, fmt.Errorf("duplicate collision-resistant collection key %q", mapKey)
 			}
 
-			inputs[mapKey] = &CompiledInputPort{
-				Name:                          recName,
-				URN:                           urn,
-				RecordName:                    recName,
-				TableName:                     recName,
-				Source:                        source,
-				SchemaJSON:                    schemaJSON,
-				StorageFormat:                 storageFormat,
-				ConnectionID:                  iceMeta.ConnectionID,
-				IcebergConnectionResourceName: iceMeta.IcebergConnectionResourceName,
-				IcebergConnectionShortID:      iceMeta.IcebergConnectionShortID,
-				IcebergConnectionProject:      iceMeta.IcebergConnectionProject,
-				IcebergConnectionLocation:     iceMeta.IcebergConnectionLocation,
-				IcebergBucket:                 iceMeta.IcebergBucket,
-				StorageURI:                    iceMeta.StorageURI,
-			}
+			inputs[mapKey] = newCompiledInputPort(recName, urn, recName, source, schemaJSON, iceMeta, odpsState.Location)
 		}
 	}
 

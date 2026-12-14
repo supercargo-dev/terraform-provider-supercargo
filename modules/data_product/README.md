@@ -33,9 +33,32 @@ flowchart TD
     end
 ```
 
+### Requirements
+
+- **Terraform Provider `hashicorp/google`**: `>= 6.13.0` (required for `biglake_configuration` on `google_bigquery_table` BigLake Managed Apache Iceberg tables).
+- **Terraform Provider `supercargo-dev/supercargo`**: `>= 0.1.0`.
+
 ### Ingress Planes
 1. **Streaming Push (Guardian Gateway)**: For real-time event streaming (`pubsub` type input ports). Publishes events through Pub/Sub push subscriptions to the Gateway Cloud Run service for schema validation and PII pseudonymization.
 2. **Declarative DLT Ingestion (Batch/Scheduled)**: For batch sources (`dlt://sql_database`, `dlt://rest_api`, `dlt://filesystem`, `dlt://custom`). Provisions dedicated Cloud Run v2 Jobs and Cloud Scheduler triggers configured with least-privilege IAM roles (`roles/run.invoker`, `roles/bigquery.dataEditor`, `roles/bigquery.jobUser`, `roles/secretmanager.secretAccessor`).
+
+### BigLake Managed Apache Iceberg Storage & Brownfield Matrix
+
+When compiled ODPS ports declare `storage_format: iceberg` (`physical.bigquery`), `modules/data_product` provisions BigLake Managed Apache Iceberg tables (`file_format = "PARQUET"`, `table_format = "ICEBERG"`) while leaving native BigQuery data products completely untouched (zero new resources).
+
+- **Authorized Views vs. Direct Iceberg Tables**:
+  - View-backed Iceberg outputs (`materialization == "view"`) propagate BigLake configuration onto their backing internal landing tables (`google_bigquery_table.inputs`), while `google_bigquery_table.outputs` remains strictly Authorized Views (zero static `schema`).
+  - Direct Iceberg outputs (`materialization == "table"`) provision BigLake Managed Iceberg tables directly in the public dataset via `google_bigquery_table.iceberg_output_tables` using `schemas/<port>.schema.json`.
+- **Compaction-Safe GCS Lifecycle**: Managed `google_storage_bucket.iceberg` buckets enforce `uniform_bucket_level_access = true`, `public_access_prevention = "enforced"`, `force_destroy = false`, `versioning { enabled = true }`, and an `ARCHIVED`-only `lifecycle_rule` (`with_state = "ARCHIVED"`, `age = var.iceberg_archived_retention_days`, `num_newer_versions = 5`) so active `LIVE` Parquet snapshots are never deleted by lifecycle rules.
+- **Least-Privilege Bucket-Scoped IAM**: `roles/storage.objectAdmin` is bound strictly at the target GCS bucket (`google_storage_bucket_iam_member.iceberg_connection_storage`) — never project-level IAM.
+- **Greenfield / Brownfield Matrix (`manage_iceberg_buckets`, `manage_iceberg_connections`)**:
+
+| `manage_iceberg_buckets` | `manage_iceberg_connections` | Behavior |
+|:---:|:---:|---|
+| `true` | `true` | Creates GCS buckets, Cloud Resource connections (enforcing project/region match via `lifecycle.precondition`), bucket-scoped `roles/storage.objectAdmin`, and BigLake tables. |
+| `false` | `true` | Skips bucket creation; creates connections and binds `roles/storage.objectAdmin` directly onto brownfield `each.value.bucket` names. |
+| `true` | `false` | Creates GCS buckets; skips connection creation and bucket IAM (`iceberg_connection_service_accounts = {}`); binds BigLake tables to pre-existing canonical `connection_id`. |
+| `false` | `false` | Skips buckets, connections, and IAM; creates BigLake tables referencing pre-existing brownfield buckets and connections. |
 
 ## Golden Path Usage
 
@@ -114,6 +137,9 @@ gcloud run jobs execute <job-name> \
 | `dlq_alert_threshold` | Threshold count of undelivered messages in DLQ to trigger alert | `number` | `0` | no |
 | `dlq_unacked_message_age_seconds` | Threshold age (seconds) of oldest unacknowledged DLQ message | `number` | `300` | no |
 | `dlq_runbook_url` | Runbook URL for DLQ incident remediation | `string` | `"https://docs.supercargo.dev/operations/runbooks/dlq-remediation"` | no |
+| `manage_iceberg_buckets` | Whether Supercargo should provision and manage GCS buckets referenced by BigLake Managed Iceberg ports | `bool` | `true` | no |
+| `manage_iceberg_connections` | Whether Supercargo should provision BigLake Cloud Resource connections and bind bucket-scoped storage IAM | `bool` | `true` | no |
+| `iceberg_archived_retention_days` | Retention period in days before archived non-current GCS object versions in managed Iceberg buckets are permanently deleted (integer `>= 1`) | `number` | `30` | no |
 
 ### BC-7 Breaking Changes & Upgrades
 
@@ -146,3 +172,7 @@ gcloud run jobs execute <job-name> \
 | `dlt_backfill_commands` | Ready-to-run gcloud commands for ad-hoc DLT historical backfills | no |
 | `dlt_runner_service_account_email` | The email of the DLT Runner Service Account (`null` if no DLT ports declared) | no |
 | `dlt_scheduler_service_account_email` | The email of the DLT Cloud Scheduler Service Account (`null` if no DLT ports declared) | no |
+| `iceberg_bucket_names` | Map of Iceberg GCS bucket keys to provisioned bucket names (`{}` when native or `manage_iceberg_buckets = false`) | no |
+| `iceberg_connection_ids` | Map of BigLake Iceberg connection keys to provisioned connection resource names (`{}` when native or `manage_iceberg_connections = false`) | no |
+| `iceberg_connection_service_accounts` | Map of BigLake Iceberg connection keys to provisioned Cloud Resource service account emails (`{}` when `manage_iceberg_connections = false`) | no |
+| `iceberg_table_ids` | Map of Iceberg BigLake input and direct output port keys to their BigQuery table IDs (`{}` on native products) | no |

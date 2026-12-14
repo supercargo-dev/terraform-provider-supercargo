@@ -326,6 +326,202 @@ func TestSupercargoDataProductDataSource_Iceberg_DualAuthRedaction(t *testing.T)
 	})
 }
 
+func TestSupercargoDataProductDataSource_Iceberg_Slice2Hardening(t *testing.T) {
+	t.Parallel()
+
+	setupCtx, setupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer setupCancel()
+
+	srv, err := testAccProtoV6ProviderFactories["supercargo"]()
+	require.NoError(t, err)
+
+	schemaResp, err := srv.GetProviderSchema(setupCtx, &tfprotov6.GetProviderSchemaRequest{})
+	require.NoError(t, err)
+	require.Empty(t, schemaResp.Diagnostics)
+
+	provType := schemaResp.Provider.Block.ValueType().(tftypes.Object)
+	provVals := buildNullObjectAttrMap(provType)
+	provVals["hub_address"] = tftypes.NewValue(tftypes.String, tftypes.UnknownValue)
+	provDyn, err := tfprotov6.NewDynamicValue(provType, tftypes.NewValue(provType, provVals))
+	require.NoError(t, err)
+
+	_, err = srv.ConfigureProvider(setupCtx, &tfprotov6.ConfigureProviderRequest{
+		TerraformVersion: "1.5.7",
+		Config:           &provDyn,
+	})
+	require.NoError(t, err)
+
+	dsType := schemaResp.DataSourceSchemas["supercargo_data_product"].Block.ValueType().(tftypes.Object)
+
+	t.Run("falls back to odps.Location when manifest ports omit location", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		tempDir := t.TempDir()
+		manifestPath := filepath.Join(tempDir, "orders.product.sc.yaml")
+		require.NoError(t, os.WriteFile(manifestPath, []byte(`apiVersion: supercargo.dev/v1
+kind: DataProduct
+slug: orders
+meta:
+  urn: urn:supercargo:hub:product:orders:v1
+output_ports:
+  - name: orders_direct
+    physical:
+      bigquery:
+        project: proj-iceberg
+`), 0644))
+
+		lockDir := filepath.Join(tempDir, ".supercargo", "lock", "orders")
+		require.NoError(t, os.MkdirAll(filepath.Join(lockDir, "schemas"), 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "dataproduct.odps.yaml"), []byte(`id: urn:supercargo:hub:product:orders
+location: europe-west4
+outputPorts:
+  - name: orders_direct
+    materialization: table
+    physical:
+      bigquery:
+        storageFormat: iceberg
+        connectionId: proj-iceberg.europe-west4.conn-1
+        storageUri: gs://iceberg-orders/direct
+`), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "schemas", "orders_direct.schema.json"), []byte(`[{"name":"id","type":"STRING","mode":"REQUIRED"}]`), 0644))
+
+		cfg := buildDataProductProtoConfig(t, dsType, manifestPath, "proj-iceberg", lockDir, "", "")
+		readResp, err := srv.ReadDataSource(ctx, &tfprotov6.ReadDataSourceRequest{
+			TypeName: "supercargo_data_product",
+			Config:   cfg,
+		})
+		require.NoError(t, err)
+		require.Empty(t, readResp.Diagnostics)
+
+		stateVal, err := readResp.State.Unmarshal(dsType)
+		require.NoError(t, err)
+		var stateMap map[string]tftypes.Value
+		require.NoError(t, stateVal.As(&stateMap))
+
+		var loc string
+		require.NoError(t, stateMap["location"].As(&loc))
+		assert.Equal(t, "europe-west4", loc)
+	})
+
+	t.Run("propagates legacy LoadManifestExtras source_ref across multi-input product", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		tempDir := t.TempDir()
+		manifestPath := filepath.Join(tempDir, "shop.product.sc.yaml")
+		require.NoError(t, os.WriteFile(manifestPath, []byte(`apiVersion: supercargo.dev/v1
+kind: DataProduct
+slug: shop
+meta:
+  urn: urn:supercargo:hub:product:shop:v1
+output_ports:
+  - name: orders_replica
+    source_ref: orders_in
+    physical:
+      bigquery:
+        project: proj-shop
+        location: europe-west1
+  - name: users_replica
+    source_ref: users_in
+`), 0644))
+
+		lockDir := filepath.Join(tempDir, ".supercargo", "lock", "shop")
+		require.NoError(t, os.MkdirAll(filepath.Join(lockDir, "views"), 0755))
+		require.NoError(t, os.MkdirAll(filepath.Join(lockDir, "schemas"), 0755))
+		require.NoError(t, os.MkdirAll(filepath.Join(lockDir, "ingress"), 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "dataproduct.odps.yaml"), []byte(`id: urn:supercargo:hub:product:shop
+input_ports:
+  - name: orders_in
+    source: managed
+  - name: users_in
+    source: managed
+output_ports:
+  - name: orders_replica
+    physical:
+      bigquery:
+        storage_format: iceberg
+        connection_id: proj-shop.europe-west1.conn-shop
+        storage_uri: gs://shop-lake/orders/
+  - name: users_replica
+`), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "views", "orders_replica.sql"), []byte("SELECT 1;"), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "views", "users_replica.sql"), []byte("SELECT 1;"), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "ingress", "orders_in.contract.yaml"), []byte("meta:\n  urn: urn:supercargo:hub:contract:shop-internal-orders_in:v1\n  data_asset: orders_in\n"), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "ingress", "users_in.contract.yaml"), []byte("meta:\n  urn: urn:supercargo:hub:contract:shop-internal-users_in:v1\n  data_asset: users_in\n"), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "schemas", "shop_internal.orders_in.schema.json"), []byte(`[{"name":"id","type":"STRING"}]`), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "schemas", "shop_internal.users_in.schema.json"), []byte(`[{"name":"id","type":"STRING"}]`), 0644))
+
+		cfg := buildDataProductProtoConfig(t, dsType, manifestPath, "proj-shop", lockDir, "", "")
+		readResp, err := srv.ReadDataSource(ctx, &tfprotov6.ReadDataSourceRequest{
+			TypeName: "supercargo_data_product",
+			Config:   cfg,
+		})
+		require.NoError(t, err)
+		require.Empty(t, readResp.Diagnostics)
+
+		stateVal, err := readResp.State.Unmarshal(dsType)
+		require.NoError(t, err)
+		var stateMap map[string]tftypes.Value
+		require.NoError(t, stateVal.As(&stateMap))
+
+		var inputs map[string]tftypes.Value
+		require.NoError(t, stateMap["inputs"].As(&inputs))
+
+		var ordersIn map[string]tftypes.Value
+		require.NoError(t, inputs["urn:supercargo:hub:contract:shop-internal-orders_in:v1"].As(&ordersIn))
+		assertStringAttr(t, ordersIn, "storage_format", "iceberg")
+		assertStringAttr(t, ordersIn, "storage_uri", "gs://shop-lake/orders")
+
+		var usersIn map[string]tftypes.Value
+		require.NoError(t, inputs["urn:supercargo:hub:contract:shop-internal-users_in:v1"].As(&usersIn))
+		assertStringAttr(t, usersIn, "storage_format", "native")
+		assertStringAttr(t, usersIn, "storage_uri", "")
+	})
+
+	t.Run("scrubs Bearer tokens in invalid ODPS diagnostics", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		tempDir := t.TempDir()
+		manifestPath := filepath.Join(tempDir, "bad.product.sc.yaml")
+		require.NoError(t, os.WriteFile(manifestPath, []byte(`apiVersion: supercargo.dev/v1
+kind: DataProduct
+slug: bad
+meta:
+  urn: urn:supercargo:hub:product:bad:v1
+`), 0644))
+
+		lockDir := filepath.Join(tempDir, ".supercargo", "lock", "bad")
+		require.NoError(t, os.MkdirAll(lockDir, 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "dataproduct.odps.yaml"), []byte(`id: urn:supercargo:hub:product:bad
+outputPorts:
+  - name: out1
+    materialization: table
+    physical:
+      bigquery:
+        storageFormat: iceberg
+        connectionId: proj.eu.conn
+        storageUri: "s3://bad-bucket/Bearer ya29.tf-diag-secret"
+`), 0644))
+
+		cfg := buildDataProductProtoConfig(t, dsType, manifestPath, "proj", lockDir, "", "")
+		readResp, err := srv.ReadDataSource(ctx, &tfprotov6.ReadDataSourceRequest{
+			TypeName: "supercargo_data_product",
+			Config:   cfg,
+		})
+		require.NoError(t, err)
+		require.NotEmpty(t, readResp.Diagnostics)
+		detail := readResp.Diagnostics[0].Detail
+		assert.Contains(t, detail, "[ERR_INVALID_ARGUMENT]")
+		assert.Contains(t, detail, "Bearer [REDACTED]")
+		assert.NotContains(t, detail, "ya29.tf-diag-secret")
+	})
+}
+
 func assertStringAttr(t *testing.T, attrs map[string]tftypes.Value, key, want string) {
 	t.Helper()
 	val, ok := attrs[key]

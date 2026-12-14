@@ -320,3 +320,525 @@ output_ports:
 		assert.Empty(t, in.StorageURI)
 	})
 }
+
+func TestLoadCompiled_RealSCBuildIcebergFixture(t *testing.T) {
+	t.Parallel()
+
+	lockDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(lockDir, "views"), 0755))
+	require.NoError(t, os.MkdirAll(filepath.Join(lockDir, "schemas"), 0755))
+	require.NoError(t, os.MkdirAll(filepath.Join(lockDir, "ingress"), 0755))
+	require.NoError(t, os.MkdirAll(filepath.Join(lockDir, "contracts"), 0755))
+
+	// Simulates real #1562 `sc build` lockfile output: mixed Iceberg views sharing sourceRef,
+	// direct Iceberg TABLE output, native input/output, camelCase + snake_case aliases, and top-level location.
+	odpsYAML := `apiVersion: v1.1.0
+kind: DataProduct
+id: urn:supercargo:hub:product:commerce-lake
+location: europe-west1
+inputPorts:
+  - name: orders_raw
+    source: pubsub://managed
+    contractUrn: urn:supercargo:hub:contract:commerce_lake-internal-orders_raw:v1
+  - name: audit_events
+    source: managed
+    contractUrn: urn:supercargo:hub:contract:commerce_lake-internal-audit_events:v1
+outputPorts:
+  - name: orders_replica
+    contractUrn: urn:supercargo:hub:contract:commerce_lake-orders_replica:v1
+    lens: replica
+    sourceRef: orders_raw
+    materialization: view
+    physical:
+      bigquery:
+        storageFormat: iceberg
+        connectionId: proj-lake.europe-west1.biglake-iceberg
+        storageUri: gs://commerce-lake-iceberg/staging/orders_raw/
+  - name: orders_cdc
+    contractUrn: urn:supercargo:hub:contract:commerce_lake-orders_cdc:v1
+    lens: cdc
+    sourceRef: orders_raw
+    materialization: view
+    physical:
+      bigQuery:
+        storage_format: iceberg
+        connection_id: projects/proj-lake/locations/europe-west1/connections/biglake-iceberg
+        storage_uri: gs://commerce-lake-iceberg/staging/orders_raw
+  - name: orders_mart
+    contractUrn: urn:supercargo:hub:contract:commerce_lake-orders_mart:v1
+    materialization: table
+    physical:
+      bigquery:
+        storageFormat: iceberg
+        connectionId: proj-lake.europe-west1.biglake-iceberg
+        storageUri: gs://commerce-lake-iceberg/marts/orders_mart/
+  - name: audit_replica
+    contractUrn: urn:supercargo:hub:contract:commerce_lake-audit_replica:v1
+    lens: replica
+    sourceRef: audit_events
+    materialization: view
+    physical:
+      bigQuery:
+        storage_format: native
+`
+	require.NoError(t, os.WriteFile(filepath.Join(lockDir, "dataproduct.odps.yaml"), []byte(odpsYAML), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(lockDir, "views", "orders_replica.sql"), []byte("SELECT * FROM `proj-lake.commerce_lake_internal.orders_raw`;"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(lockDir, "views", "orders_cdc.sql"), []byte("SELECT * FROM `proj-lake.commerce_lake_internal.orders_raw`;"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(lockDir, "views", "audit_replica.sql"), []byte("SELECT * FROM `proj-lake.commerce_lake_internal.audit_events`;"), 0644))
+
+	require.NoError(t, os.WriteFile(filepath.Join(lockDir, "ingress", "orders_raw.contract.yaml"), []byte("meta:\n  urn: urn:supercargo:hub:contract:commerce_lake-internal-orders_raw:v1\n  data_asset: orders_raw\n"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(lockDir, "ingress", "audit_events.contract.yaml"), []byte("meta:\n  urn: urn:supercargo:hub:contract:commerce_lake-internal-audit_events:v1\n  data_asset: audit_events\n"), 0644))
+
+	require.NoError(t, os.WriteFile(filepath.Join(lockDir, "schemas", "commerce_lake_internal.orders_raw.schema.json"), []byte(`[{"name":"id","type":"STRING","mode":"REQUIRED"}]`), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(lockDir, "schemas", "commerce_lake_internal.audit_events.schema.json"), []byte(`[{"name":"id","type":"STRING","mode":"REQUIRED"}]`), 0644))
+	martSchema := `[{"name":"order_id","type":"STRING","mode":"REQUIRED"},{"name":"revenue_eur","type":"NUMERIC","mode":"NULLABLE"}]`
+	require.NoError(t, os.WriteFile(filepath.Join(lockDir, "schemas", "orders_mart.schema.json"), []byte(martSchema), 0644))
+
+	loc, err := LoadCompiledLocation(lockDir)
+	require.NoError(t, err)
+	assert.Equal(t, "europe-west1", loc)
+
+	outputs, err := LoadCompiledOutputs(lockDir, "commerce_lake")
+	require.NoError(t, err)
+	require.Len(t, outputs, 4)
+
+	rep := outputs["urn:supercargo:hub:contract:commerce_lake-orders_replica:v1"]
+	cdc := outputs["urn:supercargo:hub:contract:commerce_lake-orders_cdc:v1"]
+	mart := outputs["urn:supercargo:hub:contract:commerce_lake-orders_mart:v1"]
+	audit := outputs["urn:supercargo:hub:contract:commerce_lake-audit_replica:v1"]
+	require.NotNil(t, rep)
+	require.NotNil(t, cdc)
+	require.NotNil(t, mart)
+	require.NotNil(t, audit)
+
+	assert.Equal(t, "gs://commerce-lake-iceberg/staging/orders_raw", rep.StorageURI)
+	assert.Equal(t, rep.StorageURI, cdc.StorageURI)
+	assert.Equal(t, rep.IcebergConnectionResourceName, cdc.IcebergConnectionResourceName)
+	assert.Equal(t, "europe-west1", rep.Location)
+	assert.Empty(t, rep.SchemaJSON)
+	assert.Empty(t, cdc.SchemaJSON)
+
+	assert.Equal(t, "table", mart.Materialization)
+	assert.Equal(t, "iceberg", mart.StorageFormat)
+	assert.Equal(t, "gs://commerce-lake-iceberg/marts/orders_mart", mart.StorageURI)
+	assert.JSONEq(t, martSchema, mart.SchemaJSON)
+
+	assert.Equal(t, "native", audit.StorageFormat)
+	assert.Empty(t, audit.ConnectionID)
+	assert.Empty(t, audit.StorageURI)
+
+	inputs, err := LoadCompiledInputs(lockDir, "commerce_lake")
+	require.NoError(t, err)
+	require.Len(t, inputs, 2)
+
+	rawIn := inputs["urn:supercargo:hub:contract:commerce_lake-internal-orders_raw:v1"]
+	auditIn := inputs["urn:supercargo:hub:contract:commerce_lake-internal-audit_events:v1"]
+	require.NotNil(t, rawIn)
+	require.NotNil(t, auditIn)
+
+	assert.Equal(t, "iceberg", rawIn.StorageFormat)
+	assert.Equal(t, "gs://commerce-lake-iceberg/staging/orders_raw", rawIn.StorageURI)
+	assert.Equal(t, "projects/proj-lake/locations/europe-west1/connections/biglake-iceberg", rawIn.IcebergConnectionResourceName)
+	assert.Equal(t, "europe-west1", rawIn.Location)
+
+	assert.Equal(t, "native", auditIn.StorageFormat)
+	assert.Empty(t, auditIn.StorageURI)
+	assert.Empty(t, auditIn.ConnectionID)
+}
+
+func TestLoadCompiledInputs_LegacySourceRefFallback(t *testing.T) {
+	t.Parallel()
+
+	t.Run("uses LoadManifestExtras source_ref when sourceRef absent on legacy lockfile", func(t *testing.T) {
+		t.Parallel()
+		tempDir := t.TempDir()
+		manifestPath := filepath.Join(tempDir, "dataproduct.yaml")
+		require.NoError(t, os.WriteFile(manifestPath, []byte(`output_ports:
+  - name: orders_replica
+    source_ref: orders_in
+  - name: users_replica
+    source_ref: users_in
+`), 0644))
+
+		lockDir := filepath.Join(tempDir, ".supercargo", "lock", "shop")
+		require.NoError(t, os.MkdirAll(filepath.Join(lockDir, "views"), 0755))
+		require.NoError(t, os.MkdirAll(filepath.Join(lockDir, "schemas"), 0755))
+		require.NoError(t, os.MkdirAll(filepath.Join(lockDir, "ingress"), 0755))
+
+		// Multi-input legacy lockfile without sourceRef on outputPorts.
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "dataproduct.odps.yaml"), []byte(`id: urn:supercargo:hub:product:shop
+input_ports:
+  - name: orders_in
+    source: managed
+  - name: users_in
+    source: managed
+output_ports:
+  - name: orders_replica
+    physical:
+      bigquery:
+        storage_format: iceberg
+        connection_id: p1.eu.c1
+        storage_uri: gs://shop-lake/orders/
+  - name: users_replica
+    physical:
+      bigquery:
+        storage_format: native
+`), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "views", "orders_replica.sql"), []byte("SELECT 1;"), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "views", "users_replica.sql"), []byte("SELECT 1;"), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "ingress", "orders_in.contract.yaml"), []byte("meta:\n  urn: urn:supercargo:hub:contract:shop-internal-orders_in:v1\n  data_asset: orders_in\n"), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "ingress", "users_in.contract.yaml"), []byte("meta:\n  urn: urn:supercargo:hub:contract:shop-internal-users_in:v1\n  data_asset: users_in\n"), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "schemas", "shop_internal.orders_in.schema.json"), []byte(`[{"name":"id","type":"STRING"}]`), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "schemas", "shop_internal.users_in.schema.json"), []byte(`[{"name":"id","type":"STRING"}]`), 0644))
+
+		extras := LoadManifestExtras(manifestPath)
+		inputs, err := LoadCompiledInputs(lockDir, "shop", extras)
+		require.NoError(t, err)
+		require.Len(t, inputs, 2)
+
+		assert.Equal(t, "iceberg", inputs["urn:supercargo:hub:contract:shop-internal-orders_in:v1"].StorageFormat)
+		assert.Equal(t, "gs://shop-lake/orders", inputs["urn:supercargo:hub:contract:shop-internal-orders_in:v1"].StorageURI)
+		assert.Equal(t, "native", inputs["urn:supercargo:hub:contract:shop-internal-users_in:v1"].StorageFormat)
+		assert.Empty(t, inputs["urn:supercargo:hub:contract:shop-internal-users_in:v1"].StorageURI)
+	})
+
+	t.Run("ODPS sourceRef takes precedence over LoadManifestExtras when present", func(t *testing.T) {
+		t.Parallel()
+		tempDir := t.TempDir()
+		manifestPath := filepath.Join(tempDir, "dataproduct.yaml")
+		require.NoError(t, os.WriteFile(manifestPath, []byte(`output_ports:
+  - name: orders_replica
+    source_ref: users_in
+`), 0644))
+
+		lockDir := filepath.Join(tempDir, ".supercargo", "lock", "shop")
+		require.NoError(t, os.MkdirAll(filepath.Join(lockDir, "views"), 0755))
+		require.NoError(t, os.MkdirAll(filepath.Join(lockDir, "schemas"), 0755))
+		require.NoError(t, os.MkdirAll(filepath.Join(lockDir, "ingress"), 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "dataproduct.odps.yaml"), []byte(`id: urn:supercargo:hub:product:shop
+inputPorts:
+  - name: orders_in
+    source: managed
+  - name: users_in
+    source: managed
+outputPorts:
+  - name: orders_replica
+    sourceRef: orders_in
+    physical:
+      bigquery:
+        storageFormat: iceberg
+        connectionId: p1.eu.c1
+        storageUri: gs://shop-lake/orders
+`), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "views", "orders_replica.sql"), []byte("SELECT 1;"), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "ingress", "orders_in.contract.yaml"), []byte("meta:\n  urn: urn:supercargo:hub:contract:shop-internal-orders_in:v1\n  data_asset: orders_in\n"), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "ingress", "users_in.contract.yaml"), []byte("meta:\n  urn: urn:supercargo:hub:contract:shop-internal-users_in:v1\n  data_asset: users_in\n"), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "schemas", "shop_internal.orders_in.schema.json"), []byte(`[{"name":"id","type":"STRING"}]`), 0644))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "schemas", "shop_internal.users_in.schema.json"), []byte(`[{"name":"id","type":"STRING"}]`), 0644))
+
+		extras := LoadManifestExtras(manifestPath)
+		inputs, err := LoadCompiledInputs(lockDir, "shop", extras)
+		require.NoError(t, err)
+		assert.Equal(t, "iceberg", inputs["urn:supercargo:hub:contract:shop-internal-orders_in:v1"].StorageFormat)
+		assert.Equal(t, "native", inputs["urn:supercargo:hub:contract:shop-internal-users_in:v1"].StorageFormat)
+	})
+}
+
+func TestIcebergValidation_NegativeMatrix(t *testing.T) {
+	t.Parallel()
+
+	t.Run("malformed storage_uri and connection_id fail closed with Bearer redaction", func(t *testing.T) {
+		t.Parallel()
+		badURIs := []string{
+			"",
+			"s3://bucket/path",
+			"gs://",
+			"gs://A",
+			"gs://upper-Case-bucket/p",
+			"gs://valid-bucket//double",
+			"gs://valid-bucket/a/../b",
+			"gs://valid-bucket/a?foo=bar",
+			"gs://valid-bucket/a#frag",
+			"gs://valid-bucket/a;drop",
+			"gs://valid-bucket/a--b",
+			"gs://valid-bucket/a/*b",
+			"gs://valid-bucket/a\x00b",
+			"gs://valid-bucket/Bearer ya29.secret-uri-001",
+		}
+		for _, raw := range badURIs {
+			_, err := ParseAndNormalizeBigQueryStorageURI(raw)
+			require.Error(t, err, "expected error for storage_uri %q", raw)
+			assert.Contains(t, err.Error(), "[ERR_INVALID_ARGUMENT]")
+			assert.NotContains(t, err.Error(), "ya29.secret-uri-001")
+		}
+
+		badConns := []string{
+			"",
+			"p1.eu",
+			"p1.eu.c1.extra",
+			"projects/p1/locations/eu",
+			"projects//locations/eu/connections/c1",
+			"projects/p1/locations/eu/connections/c1;DROP",
+			"p1.eu.c1--comment",
+			"p1.eu.c1\x7f",
+			"Bearer ya29.secret-conn-001",
+		}
+		for _, raw := range badConns {
+			_, err := ParseAndNormalizeBigQueryConnectionID(raw)
+			require.Error(t, err, "expected error for connection_id %q", raw)
+			assert.Contains(t, err.Error(), "[ERR_INVALID_ARGUMENT]")
+			assert.NotContains(t, err.Error(), "ya29.secret-conn-001")
+		}
+	})
+
+	cases := []struct {
+		name        string
+		odpsYAML    string
+		wantErrPart string
+	}{
+		{
+			name: "native output with connection_id fails closed",
+			odpsYAML: `id: urn:supercargo:hub:product:p
+outputPorts:
+  - name: out1
+    physical:
+      bigquery:
+        storage_format: native
+        connection_id: p1.eu.c1
+`,
+			wantErrPart: "[ERR_INVALID_ARGUMENT]",
+		},
+		{
+			name: "native input with storage_uri fails closed",
+			odpsYAML: `id: urn:supercargo:hub:product:p
+inputPorts:
+  - name: in1
+    physical:
+      bigquery:
+        storage_uri: gs://iceberg-b1/p
+`,
+			wantErrPart: "[ERR_INVALID_ARGUMENT]",
+		},
+		{
+			name: "iceberg output missing connection_id fails closed",
+			odpsYAML: `id: urn:supercargo:hub:product:p
+outputPorts:
+  - name: out1
+    physical:
+      bigquery:
+        storageFormat: iceberg
+        storageUri: gs://iceberg-b1/p
+`,
+			wantErrPart: "[ERR_INVALID_ARGUMENT]",
+		},
+		{
+			name: "iceberg output missing storage_uri fails closed",
+			odpsYAML: `id: urn:supercargo:hub:product:p
+outputPorts:
+  - name: out1
+    physical:
+      bigquery:
+        storageFormat: iceberg
+        connectionId: p1.eu.c1
+`,
+			wantErrPart: "[ERR_INVALID_ARGUMENT]",
+		},
+		{
+			name: "sibling outputs sharing source_ref with differing storage_format fail closed",
+			odpsYAML: `id: urn:supercargo:hub:product:p
+inputPorts:
+  - name: in1
+outputPorts:
+  - name: out1
+    sourceRef: in1
+    materialization: view
+    physical:
+      bigquery:
+        storageFormat: iceberg
+        connectionId: p1.eu.c1
+        storageUri: gs://iceberg-b1/p
+  - name: out2
+    sourceRef: in1
+    materialization: view
+`,
+			wantErrPart: "inconsistent BigQuery storage settings",
+		},
+		{
+			name: "sibling outputs sharing source_ref with differing storage_uri fail closed",
+			odpsYAML: `id: urn:supercargo:hub:product:p
+inputPorts:
+  - name: in1
+outputPorts:
+  - name: out1
+    sourceRef: in1
+    materialization: view
+    physical:
+      bigquery:
+        storageFormat: iceberg
+        connectionId: p1.eu.c1
+        storageUri: gs://iceberg-b1/p1
+  - name: out2
+    sourceRef: in1
+    materialization: view
+    physical:
+      bigquery:
+        storageFormat: iceberg
+        connectionId: p1.eu.c1
+        storageUri: gs://iceberg-b1/p2
+`,
+			wantErrPart: "inconsistent BigQuery storage settings",
+		},
+		{
+			name: "input iceberg and linked view explicitly native fail closed",
+			odpsYAML: `id: urn:supercargo:hub:product:p
+inputPorts:
+  - name: in1
+    physical:
+      bigquery:
+        storageFormat: iceberg
+        connectionId: p1.eu.c1
+        storageUri: gs://iceberg-b1/p1
+outputPorts:
+  - name: out1
+    sourceRef: in1
+    materialization: view
+    physical:
+      bigquery:
+        storageFormat: native
+`,
+			wantErrPart: "inconsistent BigQuery storage settings",
+		},
+		{
+			name: "duplicate normalized storage_uri across 2 inputs with trailing slash equivalence fails closed",
+			odpsYAML: `id: urn:supercargo:hub:product:p
+inputPorts:
+  - name: in1
+    physical:
+      bigquery:
+        storageFormat: iceberg
+        connectionId: p1.eu.c1
+        storageUri: gs://iceberg-b1/shared/
+  - name: in2
+    physical:
+      bigquery:
+        storageFormat: iceberg
+        connectionId: p1.eu.c1
+        storageUri: gs://iceberg-b1/shared
+`,
+			wantErrPart: "shares storage_uri",
+		},
+		{
+			name: "duplicate normalized storage_uri across 2 direct tables fails closed",
+			odpsYAML: `id: urn:supercargo:hub:product:p
+outputPorts:
+  - name: out1
+    materialization: table
+    physical:
+      bigquery:
+        storageFormat: iceberg
+        connectionId: p1.eu.c1
+        storageUri: gs://iceberg-b1/shared/
+  - name: out2
+    materialization: table
+    physical:
+      bigquery:
+        storageFormat: iceberg
+        connectionId: p1.eu.c1
+        storageUri: gs://iceberg-b1/shared
+`,
+			wantErrPart: "shares storage_uri",
+		},
+		{
+			name: "duplicate normalized storage_uri across staging input and direct table fails closed",
+			odpsYAML: `id: urn:supercargo:hub:product:p
+inputPorts:
+  - name: in1
+outputPorts:
+  - name: out_view
+    sourceRef: in1
+    materialization: view
+    physical:
+      bigquery:
+        storageFormat: iceberg
+        connectionId: p1.eu.c1
+        storageUri: gs://iceberg-b1/shared/
+  - name: out_direct
+    materialization: table
+    physical:
+      bigquery:
+        storageFormat: iceberg
+        connectionId: p1.eu.c1
+        storageUri: gs://iceberg-b1/shared
+`,
+			wantErrPart: "shares storage_uri",
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lockDir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(lockDir, "dataproduct.odps.yaml"), []byte(tc.odpsYAML), 0644))
+
+			_, err := LoadCompiledOutputs(lockDir, "p")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "[ERR_INVALID_ARGUMENT]")
+			assert.Contains(t, err.Error(), tc.wantErrPart)
+
+			_, errIn := LoadCompiledInputs(lockDir, "p")
+			require.Error(t, errIn)
+			assert.Contains(t, errIn.Error(), "[ERR_INVALID_ARGUMENT]")
+		})
+	}
+}
+
+func TestLoadCompiled_SymlinkContainmentAndScrubbing(t *testing.T) {
+	t.Parallel()
+
+	t.Run("symlinked dataproduct.odps.yaml escaping lockDir fails closed and scrubs Bearer", func(t *testing.T) {
+		t.Parallel()
+		rootDir := t.TempDir()
+		outsideFile := filepath.Join(rootDir, "secret Bearer ya29.outside-odps.yaml")
+		require.NoError(t, os.WriteFile(outsideFile, []byte("id: urn:supercargo:hub:product:p\n"), 0644))
+
+		lockDir := filepath.Join(rootDir, "lock Bearer ya29.lock-tok")
+		require.NoError(t, os.MkdirAll(lockDir, 0755))
+		require.NoError(t, os.Symlink(outsideFile, filepath.Join(lockDir, "dataproduct.odps.yaml")))
+
+		_, err := LoadCompiledOutputs(lockDir, "p")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "[E_LOCKFILE_PATH_TRAVERSAL]")
+		assert.Contains(t, err.Error(), "Bearer [REDACTED]")
+		assert.NotContains(t, err.Error(), "ya29.lock-tok")
+
+		_, errLoc := LoadCompiledLocation(lockDir)
+		require.Error(t, errLoc)
+		assert.Contains(t, errLoc.Error(), "[E_LOCKFILE_PATH_TRAVERSAL]")
+	})
+
+	t.Run("symlinked direct table schema escaping lockDir fails closed", func(t *testing.T) {
+		t.Parallel()
+		rootDir := t.TempDir()
+		outsideSchema := filepath.Join(rootDir, "outside.schema.json")
+		require.NoError(t, os.WriteFile(outsideSchema, []byte(`[{"name":"id","type":"STRING"}]`), 0644))
+
+		lockDir := filepath.Join(rootDir, "lock")
+		require.NoError(t, os.MkdirAll(filepath.Join(lockDir, "schemas"), 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "dataproduct.odps.yaml"), []byte(`id: urn:supercargo:hub:product:p
+outputPorts:
+  - name: direct_tbl
+    materialization: table
+    physical:
+      bigquery:
+        storageFormat: iceberg
+        connectionId: p1.eu.c1
+        storageUri: gs://iceberg-b1/direct
+`), 0644))
+		require.NoError(t, os.Symlink(outsideSchema, filepath.Join(lockDir, "schemas", "direct_tbl.schema.json")))
+
+		_, err := LoadCompiledOutputs(lockDir, "p")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "[E_LOCKFILE_PATH_TRAVERSAL]")
+	})
+}

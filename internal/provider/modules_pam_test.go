@@ -38,9 +38,9 @@ func TestModules_DataProduct_PAMEntitlementsAndConditions(t *testing.T) {
 	require.False(t, diags.HasErrors(), "failed parsing outputs.tf: %v", diags)
 	outputsBody := outputsFile.Body.(*hclsyntax.Body)
 
-	t.Run("versions.tf pins hashicorp/google >= 6.0.0", func(t *testing.T) {
+	t.Run("versions.tf pins hashicorp/google >= 6.13.0", func(t *testing.T) {
 		assert.Contains(t, versionsStr, "hashicorp/google")
-		assert.Contains(t, versionsStr, ">= 6.0.0")
+		assert.Contains(t, versionsStr, ">= 6.13.0")
 	})
 
 	t.Run("main.tf public_output_views filters non-empty view_query", func(t *testing.T) {
