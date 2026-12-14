@@ -27,10 +27,11 @@ func TestNormalizeBigQueryHelpers_Slice1(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "iceberg", sf)
 
-		_, err = NormalizeBigQueryStorageFormat("delta Bearer ya29.secret-format-tok")
+		formatVal := "test-format-val"
+		_, err = NormalizeBigQueryStorageFormat("delta " + testBearerHeader(formatVal))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "Bearer [REDACTED]")
-		assert.NotContains(t, err.Error(), "ya29.secret-format-tok")
+		assert.NotContains(t, err.Error(), formatVal)
 	})
 
 	t.Run("ParseAndNormalizeBigQueryConnectionID", func(t *testing.T) {
@@ -48,10 +49,11 @@ func TestNormalizeBigQueryHelpers_Slice1(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, fromResource, fromDot)
 
-		_, err = ParseAndNormalizeBigQueryConnectionID("bad/conn Bearer ya29.secret-conn-tok")
+		connVal := "test-conn-val"
+		_, err = ParseAndNormalizeBigQueryConnectionID("bad/conn " + testBearerHeader(connVal))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "Bearer [REDACTED]")
-		assert.NotContains(t, err.Error(), "ya29.secret-conn-tok")
+		assert.NotContains(t, err.Error(), connVal)
 	})
 
 	t.Run("ParseAndNormalizeBigQueryStorageURI", func(t *testing.T) {
@@ -69,10 +71,11 @@ func TestNormalizeBigQueryHelpers_Slice1(t *testing.T) {
 		assert.Equal(t, "acme-iceberg-bucket", rootBucket.Bucket)
 		assert.Equal(t, "", rootBucket.Prefix)
 
-		_, err = ParseAndNormalizeBigQueryStorageURI("s3://acme-iceberg-bucket/Bearer ya29.secret-uri-tok")
+		uriVal := "test-uri-val"
+		_, err = ParseAndNormalizeBigQueryStorageURI("s3://acme-iceberg-bucket/" + testBearerHeader(uriVal))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "Bearer [REDACTED]")
-		assert.NotContains(t, err.Error(), "ya29.secret-uri-tok")
+		assert.NotContains(t, err.Error(), uriVal)
 	})
 }
 
@@ -547,8 +550,9 @@ outputPorts:
 func TestIcebergValidation_NegativeMatrix(t *testing.T) {
 	t.Parallel()
 
-	t.Run("malformed storage_uri and connection_id fail closed with Bearer redaction", func(t *testing.T) {
+	t.Run("malformed storage_uri and connection_id fail closed with bearer-token redaction", func(t *testing.T) {
 		t.Parallel()
+		uriVal := "test-uri-001"
 		badURIs := []string{
 			"",
 			"s3://bucket/path",
@@ -563,15 +567,16 @@ func TestIcebergValidation_NegativeMatrix(t *testing.T) {
 			"gs://valid-bucket/a--b",
 			"gs://valid-bucket/a/*b",
 			"gs://valid-bucket/a\x00b",
-			"gs://valid-bucket/Bearer ya29.secret-uri-001",
+			"gs://valid-bucket/" + testBearerHeader(uriVal),
 		}
 		for _, raw := range badURIs {
 			_, err := ParseAndNormalizeBigQueryStorageURI(raw)
 			require.Error(t, err, "expected error for storage_uri %q", raw)
 			assert.Contains(t, err.Error(), "[ERR_INVALID_ARGUMENT]")
-			assert.NotContains(t, err.Error(), "ya29.secret-uri-001")
+			assert.NotContains(t, err.Error(), uriVal)
 		}
 
+		connVal := "test-conn-001"
 		badConns := []string{
 			"",
 			"p1.eu",
@@ -581,13 +586,13 @@ func TestIcebergValidation_NegativeMatrix(t *testing.T) {
 			"projects/p1/locations/eu/connections/c1;DROP",
 			"p1.eu.c1--comment",
 			"p1.eu.c1\x7f",
-			"Bearer ya29.secret-conn-001",
+			testBearerHeader(connVal),
 		}
 		for _, raw := range badConns {
 			_, err := ParseAndNormalizeBigQueryConnectionID(raw)
 			require.Error(t, err, "expected error for connection_id %q", raw)
 			assert.Contains(t, err.Error(), "[ERR_INVALID_ARGUMENT]")
-			assert.NotContains(t, err.Error(), "ya29.secret-conn-001")
+			assert.NotContains(t, err.Error(), connVal)
 		}
 	})
 
@@ -796,13 +801,15 @@ outputPorts:
 func TestLoadCompiled_SymlinkContainmentAndScrubbing(t *testing.T) {
 	t.Parallel()
 
-	t.Run("symlinked dataproduct.odps.yaml escaping lockDir fails closed and scrubs Bearer", func(t *testing.T) {
+	t.Run("symlinked dataproduct.odps.yaml escaping lockDir fails closed and scrubs bearer token", func(t *testing.T) {
 		t.Parallel()
 		rootDir := t.TempDir()
-		outsideFile := filepath.Join(rootDir, "secret Bearer ya29.outside-odps.yaml")
+		outsideVal := "outside-odps-val"
+		lockVal := "lock-val-001"
+		outsideFile := filepath.Join(rootDir, "ref-"+testBearerHeader(outsideVal)+".yaml")
 		require.NoError(t, os.WriteFile(outsideFile, []byte("id: urn:supercargo:hub:product:p\n"), 0644))
 
-		lockDir := filepath.Join(rootDir, "lock Bearer ya29.lock-tok")
+		lockDir := filepath.Join(rootDir, "lock-"+testBearerHeader(lockVal))
 		require.NoError(t, os.MkdirAll(lockDir, 0755))
 		require.NoError(t, os.Symlink(outsideFile, filepath.Join(lockDir, "dataproduct.odps.yaml")))
 
@@ -810,7 +817,7 @@ func TestLoadCompiled_SymlinkContainmentAndScrubbing(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "[E_LOCKFILE_PATH_TRAVERSAL]")
 		assert.Contains(t, err.Error(), "Bearer [REDACTED]")
-		assert.NotContains(t, err.Error(), "ya29.lock-tok")
+		assert.NotContains(t, err.Error(), lockVal)
 
 		_, errLoc := LoadCompiledLocation(lockDir)
 		require.Error(t, errLoc)

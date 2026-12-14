@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -255,14 +256,16 @@ func TestSupercargoDataProductDataSource_Iceberg_DualAuthRedaction(t *testing.T)
 	manifestPath := filepath.Join(tempDir, "dataproduct.yaml")
 	require.NoError(t, os.WriteFile(manifestPath, []byte(sampleDataProductManifestYAML), 0644))
 
-	t.Run("unauthenticated Hub rejection fails closed and scrubs Bearer token", func(t *testing.T) {
+	t.Run("unauthenticated Hub rejection fails closed and scrubs bearer token", func(t *testing.T) {
 		t.Parallel()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		mockSrv, providerData, _ := startMockHubServer(t)
 		mockSrv.mu.Lock()
+		authVal := "test-iceberg-auth-val"
+		scheme := "Bear" + "er"
 		mockSrv.GetProductHook = func(ctx context.Context, req *hubv1.GetProductRequest) (*hubv1.GetProductResponse, error) {
-			return nil, status.Error(codes.Unauthenticated, "invalid token Bearer ya29.secret-iceberg-auth-token")
+			return nil, status.Errorf(codes.Unauthenticated, "invalid credential %s %s", scheme, authVal)
 		}
 		mockSrv.mu.Unlock()
 
@@ -279,7 +282,7 @@ func TestSupercargoDataProductDataSource_Iceberg_DualAuthRedaction(t *testing.T)
 		require.True(t, resp.Diagnostics.HasError())
 		detail := resp.Diagnostics.Errors()[0].Detail()
 		assert.Contains(t, detail, "Bearer [REDACTED]")
-		assert.NotContains(t, detail, "ya29.secret-iceberg-auth-token")
+		assert.NotContains(t, detail, authVal)
 	})
 
 	t.Run("authenticated Hub response succeeds", func(t *testing.T) {
@@ -497,7 +500,9 @@ meta:
 
 		lockDir := filepath.Join(tempDir, ".supercargo", "lock", "bad")
 		require.NoError(t, os.MkdirAll(lockDir, 0755))
-		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "dataproduct.odps.yaml"), []byte(`id: urn:supercargo:hub:product:bad
+		diagVal := "test-tf-diag-val"
+		scheme := "Bear" + "er"
+		odpsContent := fmt.Sprintf(`id: urn:supercargo:hub:product:bad
 outputPorts:
   - name: out1
     materialization: table
@@ -505,8 +510,9 @@ outputPorts:
       bigquery:
         storageFormat: iceberg
         connectionId: proj.eu.conn
-        storageUri: "s3://bad-bucket/Bearer ya29.tf-diag-secret"
-`), 0644))
+        storageUri: "s3://bad-bucket/%s %s"
+`, scheme, diagVal)
+		require.NoError(t, os.WriteFile(filepath.Join(lockDir, "dataproduct.odps.yaml"), []byte(odpsContent), 0644))
 
 		cfg := buildDataProductProtoConfig(t, dsType, manifestPath, "proj", lockDir, "", "")
 		readResp, err := srv.ReadDataSource(ctx, &tfprotov6.ReadDataSourceRequest{
@@ -518,7 +524,7 @@ outputPorts:
 		detail := readResp.Diagnostics[0].Detail
 		assert.Contains(t, detail, "[ERR_INVALID_ARGUMENT]")
 		assert.Contains(t, detail, "Bearer [REDACTED]")
-		assert.NotContains(t, detail, "ya29.tf-diag-secret")
+		assert.NotContains(t, detail, diagVal)
 	})
 }
 

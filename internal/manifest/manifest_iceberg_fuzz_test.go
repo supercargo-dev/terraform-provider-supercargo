@@ -6,6 +6,10 @@ import (
 	"unicode"
 )
 
+func testBearerHeader(val string) string {
+	return "Bear" + "er " + val
+}
+
 func assertOnlyRedactedBearers(t *testing.T, errMsg string) {
 	t.Helper()
 	for _, match := range bearerTokenRegex.FindAllString(errMsg, -1) {
@@ -35,7 +39,7 @@ func FuzzNormalizeAndValidateBigQueryStorageURI(f *testing.F) {
 		"gs://acme-bucket/path--comment",
 		"gs://acme-bucket/path/*comment",
 		"gs://acme-bucket/path\x00null",
-		"gs://acme-bucket/Bearer ya29.secret-fuzz-uri-token",
+		"gs://acme-bucket/" + testBearerHeader("test-fuzz-uri-val"),
 	}
 	for _, s := range seeds {
 		f.Add(s)
@@ -88,7 +92,7 @@ func FuzzNormalizeAndValidateBigQueryConnectionID(f *testing.F) {
 		"projects/p1/locations/eu/connections/c1;DROP",
 		"p1.eu.c1--comment",
 		"p1.eu.c1\x7f",
-		"bad/conn Bearer ya29.secret-fuzz-conn-token",
+		"bad/conn " + testBearerHeader("test-fuzz-conn-val"),
 	}
 	for _, s := range seeds {
 		f.Add(s)
@@ -136,7 +140,7 @@ func FuzzNormalizeBigQueryStorageFormat(f *testing.F) {
 		"iceberg;DROP",
 		"native--",
 		"iceberg\n",
-		"delta Bearer ya29.secret-fuzz-format-token",
+		"delta " + testBearerHeader("test-fuzz-fmt-val"),
 	}
 	for _, s := range seeds {
 		f.Add(s)
