@@ -10,35 +10,49 @@ import (
 	"github.com/supercargo-dev/core/pkg/validation"
 )
 
-const fuzzBearerAlphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._~-"
+func fuzzBearerAlphabet() []byte {
+	chars := make([]byte, 0, 66)
+	for c := byte('a'); c <= 'z'; c++ {
+		chars = append(chars, c)
+	}
+	for c := byte('A'); c <= 'Z'; c++ {
+		chars = append(chars, c)
+	}
+	for c := byte('0'); c <= '9'; c++ {
+		chars = append(chars, c)
+	}
+	chars = append(chars, '.', '_', '~', '-')
+	return chars
+}
 
 func fuzzBearerToken(seed string, minLen int) string {
+	alphabet := fuzzBearerAlphabet()
 	b := make([]byte, 0, max(len(seed), minLen))
 	for i := 0; i < len(seed); i++ {
-		b = append(b, fuzzBearerAlphabet[int(seed[i])%len(fuzzBearerAlphabet)])
+		b = append(b, alphabet[int(seed[i])%len(alphabet)])
 	}
 	for i := 0; len(b) < minLen; i++ {
-		b = append(b, fuzzBearerAlphabet[(i*7+13)%len(fuzzBearerAlphabet)])
+		b = append(b, alphabet[(i*7+13)%len(alphabet)])
 	}
 	return string(b)
 }
 
 func FuzzSharedPlaneProducts(f *testing.F) {
-	f.Add("payments", "READY", "sc-central-prod", "card-auth", "urn:supercargo:hub:product:card-auth", "mysecretjwt123")
-	f.Add("enterprise-payments-platform-eu", "PROVISIONING_STATE_PENDING", "proj-1", "my-slug", "urn:supercargo:hub:product:my-slug:v2", "tok_abc_xyz")
-	f.Add("", "", "", "", "", "bearer-payload-999")
-	f.Add("INVALID", "BOGUS", "bad proj", "a-b-c", "urn:p", "jwt_token_value")
+	f.Add("payments", "READY", "sc-central-prod", "card-auth", "urn:supercargo:hub:product:card-auth", "seed-a")
+	f.Add("enterprise-payments-platform-eu", "PROVISIONING_STATE_PENDING", "proj-1", "my-slug", "urn:supercargo:hub:product:my-slug:v2", "seed-b")
+	f.Add("", "", "", "", "", "seed-c")
+	f.Add("INVALID", "BOGUS", "bad proj", "a-b-c", "urn:p", "seed-d")
 
-	f.Fuzz(func(t *testing.T, domain, provState, projectID, slug, urn, secretSeed string) {
+	f.Fuzz(func(t *testing.T, domain, provState, projectID, slug, urn, redactionSeed string) {
 		ctx := context.Background()
-		secret := fuzzBearerToken(secretSeed, 12)
+		syntheticVal := fuzzBearerToken(redactionSeed, 12)
 
 		// 1. Pre-RPC provisioning state parser must never panic and must mask Bearer tokens on error.
 		parsedState, err := parseProvisioningStateFilter(provState)
 		if err != nil {
-			safe := scrubSharedPlaneError(fmt.Errorf("Authorization: Bearer %s: %w", secret, err))
-			if strings.Contains(safe, secret) {
-				t.Fatalf("scrubSharedPlaneError leaked secret %q in %q", secret, safe)
+			safe := scrubSharedPlaneError(fmt.Errorf("Authorization: Bearer %s: %w", syntheticVal, err))
+			if strings.Contains(safe, syntheticVal) {
+				t.Fatalf("scrubSharedPlaneError leaked input %q in %q", syntheticVal, safe)
 			}
 			if !strings.Contains(safe, "Bearer [REDACTED]") {
 				t.Fatalf("expected Bearer [REDACTED] in %q", safe)
@@ -47,9 +61,9 @@ func FuzzSharedPlaneProducts(f *testing.F) {
 
 		// 2. Domain validator + scrubber must never panic and must produce deterministic ID.
 		if err := validation.ValidateDomainSlug(domain); err != nil {
-			safe := scrubSharedPlaneError(fmt.Errorf("Authorization: Bearer %s: %w", secret, err))
-			if strings.Contains(safe, secret) {
-				t.Fatalf("domain scrubber leaked secret %q in %q", secret, safe)
+			safe := scrubSharedPlaneError(fmt.Errorf("Authorization: Bearer %s: %w", syntheticVal, err))
+			if strings.Contains(safe, syntheticVal) {
+				t.Fatalf("domain scrubber leaked input %q in %q", syntheticVal, safe)
 			}
 			if !strings.Contains(safe, "Bearer [REDACTED]") {
 				t.Fatalf("expected Bearer [REDACTED] in %q", safe)
