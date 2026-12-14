@@ -151,12 +151,19 @@ func LoadManifestExtras(manifestPath string) ManifestExtras {
 	}
 	var raw struct {
 		OutputPorts []struct {
-			Name      string `yaml:"name"`
-			SourceRef string `yaml:"source_ref"`
+			Name         string `yaml:"name"`
+			SourceRef    string `yaml:"source_ref"`
+			SourceRefCam string `yaml:"sourceRef"`
 		} `yaml:"output_ports"`
+		OutputPortsCam []struct {
+			Name         string `yaml:"name"`
+			SourceRef    string `yaml:"source_ref"`
+			SourceRefCam string `yaml:"sourceRef"`
+		} `yaml:"outputPorts"`
 		Outputs []struct {
-			Name      string `yaml:"name"`
-			SourceRef string `yaml:"source_ref"`
+			Name         string `yaml:"name"`
+			SourceRef    string `yaml:"source_ref"`
+			SourceRefCam string `yaml:"sourceRef"`
 		} `yaml:"outputs"`
 		Transforms []struct {
 			Name          string   `yaml:"name"`
@@ -167,14 +174,21 @@ func LoadManifestExtras(manifestPath string) ManifestExtras {
 		return extras
 	}
 	outPorts := raw.OutputPorts
+	if len(outPorts) == 0 && len(raw.OutputPortsCam) > 0 {
+		outPorts = raw.OutputPortsCam
+	}
 	if len(outPorts) == 0 && len(raw.Outputs) > 0 {
 		outPorts = raw.Outputs
 	}
 	if len(outPorts) > 0 {
 		extras.OutputSourceRefs = make(map[string]string, len(outPorts))
 		for _, op := range outPorts {
-			if op.Name != "" && op.SourceRef != "" {
-				extras.OutputSourceRefs[op.Name] = op.SourceRef
+			srcRef := strings.TrimSpace(op.SourceRefCam)
+			if srcRef == "" {
+				srcRef = strings.TrimSpace(op.SourceRef)
+			}
+			if op.Name != "" && srcRef != "" {
+				extras.OutputSourceRefs[op.Name] = srcRef
 			}
 		}
 	}
@@ -1629,17 +1643,27 @@ func normalizeBQMode(m string) string {
 	}
 }
 
-// CompiledOutputPort represents a compiled public output view and its associated contract metadata.
+// CompiledOutputPort represents a compiled public output view or direct table and its associated contract metadata.
 type CompiledOutputPort struct {
-	Name                string   `json:"name"`
-	URN                 string   `json:"urn"`
-	Lens                string   `json:"lens"`
-	Materialization     string   `json:"materialization"`
-	ViewQuery           string   `json:"view_query"`
-	ViewSQL             string   `json:"view_sql"`
-	Sensitivity         string   `json:"sensitivity,omitempty"`
-	AuthorizedRoles     []string `json:"authorized_roles,omitempty"`
-	FirstLevelApprovers []string `json:"first_level_approvers,omitempty"`
+	Name                          string   `json:"name"`
+	URN                           string   `json:"urn"`
+	Lens                          string   `json:"lens"`
+	Materialization               string   `json:"materialization"`
+	ViewQuery                     string   `json:"view_query"`
+	ViewSQL                       string   `json:"view_sql"`
+	SchemaJSON                    string   `json:"schema_json,omitempty"`
+	Location                      string   `json:"location,omitempty"`
+	Sensitivity                   string   `json:"sensitivity,omitempty"`
+	AuthorizedRoles               []string `json:"authorized_roles,omitempty"`
+	FirstLevelApprovers           []string `json:"first_level_approvers,omitempty"`
+	StorageFormat                 string   `json:"storage_format"`
+	ConnectionID                  string   `json:"connection_id,omitempty"`
+	IcebergConnectionResourceName string   `json:"iceberg_connection_resource_name,omitempty"`
+	IcebergConnectionShortID      string   `json:"iceberg_connection_short_id,omitempty"`
+	IcebergConnectionProject      string   `json:"iceberg_connection_project,omitempty"`
+	IcebergConnectionLocation     string   `json:"iceberg_connection_location,omitempty"`
+	IcebergBucket                 string   `json:"iceberg_bucket,omitempty"`
+	StorageURI                    string   `json:"storage_uri,omitempty"`
 }
 
 // CompiledPAMEntitlement represents deterministic plan-time GCP PAM entitlement
@@ -1661,12 +1685,151 @@ type CompiledPAMEntitlement struct {
 
 // CompiledInputPort represents a compiled boundary input landing table and its physical schema.
 type CompiledInputPort struct {
-	Name       string `json:"name"`
-	URN        string `json:"urn"`
-	RecordName string `json:"record_name"`
-	TableName  string `json:"table_name"`
-	Source     string `json:"source"`
-	SchemaJSON string `json:"schema_json"`
+	Name                          string `json:"name"`
+	URN                           string `json:"urn"`
+	RecordName                    string `json:"record_name"`
+	TableName                     string `json:"table_name"`
+	Source                        string `json:"source"`
+	SchemaJSON                    string `json:"schema_json"`
+	Location                      string `json:"location,omitempty"`
+	StorageFormat                 string `json:"storage_format"`
+	ConnectionID                  string `json:"connection_id,omitempty"`
+	IcebergConnectionResourceName string `json:"iceberg_connection_resource_name,omitempty"`
+	IcebergConnectionShortID      string `json:"iceberg_connection_short_id,omitempty"`
+	IcebergConnectionProject      string `json:"iceberg_connection_project,omitempty"`
+	IcebergConnectionLocation     string `json:"iceberg_connection_location,omitempty"`
+	IcebergBucket                 string `json:"iceberg_bucket,omitempty"`
+	StorageURI                    string `json:"storage_uri,omitempty"`
+}
+
+var (
+	bqConnectionSegmentRegex = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+	bqGCSBucketRegex         = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$`)
+	bqGCSPrefixRegex         = regexp.MustCompile(`^[a-zA-Z0-9._/-]+$`)
+)
+
+// ParsedBigQueryConnectionID holds normalized components of a BigLake Cloud Resource connection ID.
+type ParsedBigQueryConnectionID struct {
+	DotID        string
+	ResourceName string
+	Project      string
+	Location     string
+	ShortID      string
+}
+
+// ParsedBigQueryStorageURI holds normalized components of a BigLake Iceberg GCS storage URI.
+type ParsedBigQueryStorageURI struct {
+	URI    string
+	Bucket string
+	Prefix string
+}
+
+func hasControlOrForbiddenSQLChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) {
+			return true
+		}
+	}
+	return strings.Contains(s, "..") ||
+		strings.ContainsAny(s, "\\?#;'\"`") ||
+		strings.Contains(s, "--") ||
+		strings.Contains(s, "/*")
+}
+
+// NormalizeBigQueryStorageFormat normalizes BigQuery storage_format to "native" (default) or "iceberg".
+func NormalizeBigQueryStorageFormat(raw string) (string, error) {
+	if hasControlOrForbiddenSQLChars(raw) {
+		return "", fmt.Errorf("[ERR_INVALID_ARGUMENT] unsupported storage_format %q: set physical.bigquery.storage_format to 'native' or 'iceberg'", ScrubBearerTokens(raw))
+	}
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	switch norm {
+	case "", "native":
+		return "native", nil
+	case "iceberg":
+		return "iceberg", nil
+	default:
+		return "", fmt.Errorf("[ERR_INVALID_ARGUMENT] unsupported storage_format %q: set physical.bigquery.storage_format to 'native' or 'iceberg'", ScrubBearerTokens(raw))
+	}
+}
+
+// ParseAndNormalizeBigQueryConnectionID validates a BigLake connection_id
+// ("projects/<p>/locations/<l>/connections/<id>" or "<p>.<l>.<id>") and returns both canonical forms and components.
+func ParseAndNormalizeBigQueryConnectionID(raw string) (ParsedBigQueryConnectionID, error) {
+	if hasControlOrForbiddenSQLChars(raw) {
+		return ParsedBigQueryConnectionID{}, fmt.Errorf("[ERR_INVALID_ARGUMENT] invalid connection_id %q: use 'projects/<p>/locations/<l>/connections/<id>' or '<p>.<l>.<id>'", ScrubBearerTokens(raw))
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.IndexFunc(trimmed, unicode.IsSpace) >= 0 || strings.Contains(trimmed, "//") {
+		return ParsedBigQueryConnectionID{}, fmt.Errorf("[ERR_INVALID_ARGUMENT] invalid connection_id %q: use 'projects/<p>/locations/<l>/connections/<id>' or '<p>.<l>.<id>'", ScrubBearerTokens(raw))
+	}
+	if strings.Contains(trimmed, "/") {
+		parts := strings.Split(trimmed, "/")
+		if len(parts) != 6 || parts[0] != "projects" || parts[2] != "locations" || parts[4] != "connections" ||
+			!bqConnectionSegmentRegex.MatchString(parts[1]) ||
+			!bqConnectionSegmentRegex.MatchString(parts[3]) ||
+			!bqConnectionSegmentRegex.MatchString(parts[5]) {
+			return ParsedBigQueryConnectionID{}, fmt.Errorf("[ERR_INVALID_ARGUMENT] invalid connection_id %q: use 'projects/<p>/locations/<l>/connections/<id>' or '<p>.<l>.<id>'", ScrubBearerTokens(raw))
+		}
+		return ParsedBigQueryConnectionID{
+			DotID:        fmt.Sprintf("%s.%s.%s", parts[1], parts[3], parts[5]),
+			ResourceName: trimmed,
+			Project:      parts[1],
+			Location:     parts[3],
+			ShortID:      parts[5],
+		}, nil
+	}
+	parts := strings.Split(trimmed, ".")
+	if len(parts) != 3 ||
+		!bqConnectionSegmentRegex.MatchString(parts[0]) ||
+		!bqConnectionSegmentRegex.MatchString(parts[1]) ||
+		!bqConnectionSegmentRegex.MatchString(parts[2]) {
+		return ParsedBigQueryConnectionID{}, fmt.Errorf("[ERR_INVALID_ARGUMENT] invalid connection_id %q: use 'projects/<p>/locations/<l>/connections/<id>' or '<p>.<l>.<id>'", ScrubBearerTokens(raw))
+	}
+	return ParsedBigQueryConnectionID{
+		DotID:        trimmed,
+		ResourceName: fmt.Sprintf("projects/%s/locations/%s/connections/%s", parts[0], parts[1], parts[2]),
+		Project:      parts[0],
+		Location:     parts[1],
+		ShortID:      parts[2],
+	}, nil
+}
+
+// ParseAndNormalizeBigQueryStorageURI validates a BigLake Iceberg GCS storage_uri ("gs://<bucket>[/<prefix>]"),
+// strips any single trailing slash, and returns normalized URI, bucket, and prefix.
+func ParseAndNormalizeBigQueryStorageURI(raw string) (ParsedBigQueryStorageURI, error) {
+	if hasControlOrForbiddenSQLChars(raw) {
+		return ParsedBigQueryStorageURI{}, fmt.Errorf("[ERR_INVALID_ARGUMENT] invalid storage_uri %q: use 'gs://<bucket>[/<prefix>]'", ScrubBearerTokens(raw))
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.IndexFunc(trimmed, unicode.IsSpace) >= 0 || !strings.HasPrefix(trimmed, "gs://") {
+		return ParsedBigQueryStorageURI{}, fmt.Errorf("[ERR_INVALID_ARGUMENT] invalid storage_uri %q: use 'gs://<bucket>[/<prefix>]'", ScrubBearerTokens(raw))
+	}
+	rest := strings.TrimPrefix(trimmed, "gs://")
+	if rest == "" || strings.Contains(rest, "//") {
+		return ParsedBigQueryStorageURI{}, fmt.Errorf("[ERR_INVALID_ARGUMENT] invalid storage_uri %q: use 'gs://<bucket>[/<prefix>]'", ScrubBearerTokens(raw))
+	}
+	rest = strings.TrimSuffix(rest, "/")
+	if rest == "" {
+		return ParsedBigQueryStorageURI{}, fmt.Errorf("[ERR_INVALID_ARGUMENT] invalid storage_uri %q: use 'gs://<bucket>[/<prefix>]'", ScrubBearerTokens(raw))
+	}
+	bucket, prefix, hasPrefix := strings.Cut(rest, "/")
+	if !bqGCSBucketRegex.MatchString(bucket) {
+		return ParsedBigQueryStorageURI{}, fmt.Errorf("[ERR_INVALID_ARGUMENT] invalid storage_uri %q: invalid GCS bucket name (use 'gs://<bucket>[/<prefix>]')", ScrubBearerTokens(raw))
+	}
+	if hasPrefix {
+		if prefix == "" || !bqGCSPrefixRegex.MatchString(prefix) {
+			return ParsedBigQueryStorageURI{}, fmt.Errorf("[ERR_INVALID_ARGUMENT] invalid storage_uri %q: invalid GCS object prefix (use 'gs://<bucket>[/<prefix>]')", ScrubBearerTokens(raw))
+		}
+		return ParsedBigQueryStorageURI{
+			URI:    "gs://" + bucket + "/" + prefix,
+			Bucket: bucket,
+			Prefix: prefix,
+		}, nil
+	}
+	return ParsedBigQueryStorageURI{
+		URI:    "gs://" + bucket,
+		Bucket: bucket,
+	}, nil
 }
 
 var createViewHeaderRegex = regexp.MustCompile(`(?is)^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:MATERIALIZED\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?`)
@@ -1944,12 +2107,73 @@ func candidateSlugVariants(slug string) []string {
 	return out
 }
 
+type odpsBigQueryConfig struct {
+	StorageFormat    string `yaml:"storage_format"`
+	StorageFormatCam string `yaml:"storageFormat"`
+	ConnectionID     string `yaml:"connection_id"`
+	ConnectionIDCam  string `yaml:"connectionId"`
+	StorageURI       string `yaml:"storage_uri"`
+	StorageURICam    string `yaml:"storageUri"`
+	Location         string `yaml:"location"`
+	Project          string `yaml:"project"`
+	Dataset          string `yaml:"dataset"`
+	Table            string `yaml:"table"`
+}
+
+func (c *odpsBigQueryConfig) effectiveStorageFormat() string {
+	if c == nil {
+		return ""
+	}
+	if strings.TrimSpace(c.StorageFormatCam) != "" {
+		return c.StorageFormatCam
+	}
+	return c.StorageFormat
+}
+
+func (c *odpsBigQueryConfig) effectiveConnectionID() string {
+	if c == nil {
+		return ""
+	}
+	if strings.TrimSpace(c.ConnectionIDCam) != "" {
+		return c.ConnectionIDCam
+	}
+	return c.ConnectionID
+}
+
+func (c *odpsBigQueryConfig) effectiveStorageURI() string {
+	if c == nil {
+		return ""
+	}
+	if strings.TrimSpace(c.StorageURICam) != "" {
+		return c.StorageURICam
+	}
+	return c.StorageURI
+}
+
+type odpsPhysicalConfig struct {
+	Bigquery    *odpsBigQueryConfig `yaml:"bigquery"`
+	BigQueryCam *odpsBigQueryConfig `yaml:"bigQuery"`
+}
+
+func (p *odpsPhysicalConfig) effectiveBigQuery() *odpsBigQueryConfig {
+	if p == nil {
+		return nil
+	}
+	if p.BigQueryCam != nil {
+		return p.BigQueryCam
+	}
+	return p.Bigquery
+}
+
 type odpsOutputPort struct {
-	Name            string `yaml:"name"`
-	Lens            string `yaml:"lens"`
-	Materialization string `yaml:"materialization"`
-	ContractURN     string `yaml:"contract_urn"`
-	ContractURNCam  string `yaml:"contractUrn"`
+	Name            string              `yaml:"name"`
+	Lens            string              `yaml:"lens"`
+	Materialization string              `yaml:"materialization"`
+	ContractURN     string              `yaml:"contract_urn"`
+	ContractURNCam  string              `yaml:"contractUrn"`
+	SourceRef       string              `yaml:"source_ref"`
+	SourceRefCam    string              `yaml:"sourceRef"`
+	Physical        *odpsPhysicalConfig `yaml:"physical"`
 }
 
 func (p *odpsOutputPort) effectiveContractURN() string {
@@ -1959,48 +2183,439 @@ func (p *odpsOutputPort) effectiveContractURN() string {
 	return strings.TrimSpace(p.ContractURN)
 }
 
-func readODPSOutputPorts(lockDir string) (string, []odpsOutputPort, map[string]odpsOutputPort) {
-	type odpsDoc struct {
-		ID             string           `yaml:"id"`
-		OutputPorts    []odpsOutputPort `yaml:"output_ports"`
-		OutputPortsCam []odpsOutputPort `yaml:"outputPorts"`
+func (p *odpsOutputPort) effectiveSourceRef() string {
+	if strings.TrimSpace(p.SourceRefCam) != "" {
+		return strings.TrimSpace(p.SourceRefCam)
+	}
+	return strings.TrimSpace(p.SourceRef)
+}
+
+type odpsInputPort struct {
+	Name           string              `yaml:"name"`
+	Source         string              `yaml:"source"`
+	Type           string              `yaml:"type"`
+	ContractURN    string              `yaml:"contract_urn"`
+	ContractURNCam string              `yaml:"contractUrn"`
+	Physical       *odpsPhysicalConfig `yaml:"physical"`
+}
+
+type odpsTransformationPort struct {
+	Name             string   `yaml:"name"`
+	TargetOutputs    []string `yaml:"target_outputs"`
+	TargetOutputsCam []string `yaml:"targetOutputs"`
+}
+
+type odpsLockDocument struct {
+	ID                     string                   `yaml:"id"`
+	Location               string                   `yaml:"location"`
+	OutputPorts            []odpsOutputPort         `yaml:"output_ports"`
+	OutputPortsCam         []odpsOutputPort         `yaml:"outputPorts"`
+	InputPorts             []odpsInputPort          `yaml:"input_ports"`
+	InputPortsCam          []odpsInputPort          `yaml:"inputPorts"`
+	TransformationPorts    []odpsTransformationPort `yaml:"transformation_ports"`
+	TransformationPortsCam []odpsTransformationPort `yaml:"transformationPorts"`
+}
+
+type resolvedIcebergMetadata struct {
+	StorageFormat                 string
+	ConnectionID                  string
+	IcebergConnectionResourceName string
+	IcebergConnectionShortID      string
+	IcebergConnectionProject      string
+	IcebergConnectionLocation     string
+	IcebergBucket                 string
+	StorageURI                    string
+	Location                      string
+}
+
+type validatedODPSLock struct {
+	ProductSlug            string
+	Location               string
+	OrderedOutputs         []odpsOutputPort
+	OutputsByName          map[string]odpsOutputPort
+	OrderedInputs          []odpsInputPort
+	InputsByName           map[string]odpsInputPort
+	ResolvedOutputIceberg  map[string]resolvedIcebergMetadata
+	ResolvedInputIceberg   map[string]resolvedIcebergMetadata
+	DirectTableOutputNames map[string]bool
+}
+
+func resolveContainedLockFile(lockDir, candidatePath string) (string, bool, error) {
+	absLock, err := filepath.Abs(lockDir)
+	if err != nil {
+		return "", false, fmt.Errorf("resolving lock dir %q: %s", ScrubBearerTokens(lockDir), ScrubBearerTokens(err.Error()))
+	}
+	realLock := absLock
+	if evalLock, err := filepath.EvalSymlinks(absLock); err == nil {
+		realLock = evalLock
+	}
+	if _, err := os.Lstat(candidatePath); err != nil {
+		if os.IsNotExist(err) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("stat lockfile %q: %s", ScrubBearerTokens(candidatePath), ScrubBearerTokens(err.Error()))
+	}
+	realTarget, err := filepath.EvalSymlinks(candidatePath)
+	if err != nil {
+		return "", false, fmt.Errorf("resolving lockfile %q: %s", ScrubBearerTokens(candidatePath), ScrubBearerTokens(err.Error()))
+	}
+	rel, err := filepath.Rel(realLock, realTarget)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", false, fmt.Errorf("[E_LOCKFILE_PATH_TRAVERSAL] lockfile %q escapes lock directory %q", ScrubBearerTokens(candidatePath), ScrubBearerTokens(realLock))
+	}
+	return realTarget, true, nil
+}
+
+func validateODPSBigQueryPort(portKind, portName string, bq *odpsBigQueryConfig) (resolvedIcebergMetadata, error) {
+	meta := resolvedIcebergMetadata{StorageFormat: "native"}
+	if bq == nil {
+		return meta, nil
+	}
+	meta.Location = strings.TrimSpace(bq.Location)
+	sf, err := NormalizeBigQueryStorageFormat(bq.effectiveStorageFormat())
+	if err != nil {
+		return resolvedIcebergMetadata{}, fmt.Errorf("%s %q: %s", portKind, ScrubBearerTokens(portName), ScrubBearerTokens(err.Error()))
+	}
+	meta.StorageFormat = sf
+	rawConn := strings.TrimSpace(bq.effectiveConnectionID())
+	rawURI := strings.TrimSpace(bq.effectiveStorageURI())
+	if sf == "native" {
+		if rawConn != "" || rawURI != "" {
+			return resolvedIcebergMetadata{}, fmt.Errorf("[ERR_INVALID_ARGUMENT] %s %q sets connection_id/storage_uri with native storage_format: set storage_format: 'iceberg' or remove connection_id and storage_uri from native BigQuery ports", portKind, ScrubBearerTokens(portName))
+		}
+		return meta, nil
 	}
 
-	byName := make(map[string]odpsOutputPort)
-	var ordered []odpsOutputPort
-	var productSlug string
+	parsedConn, err := ParseAndNormalizeBigQueryConnectionID(rawConn)
+	if err != nil {
+		return resolvedIcebergMetadata{}, fmt.Errorf("%s %q: %s", portKind, ScrubBearerTokens(portName), ScrubBearerTokens(err.Error()))
+	}
+	parsedURI, err := ParseAndNormalizeBigQueryStorageURI(rawURI)
+	if err != nil {
+		return resolvedIcebergMetadata{}, fmt.Errorf("%s %q: %s", portKind, ScrubBearerTokens(portName), ScrubBearerTokens(err.Error()))
+	}
+	meta.ConnectionID = parsedConn.DotID
+	meta.IcebergConnectionResourceName = parsedConn.ResourceName
+	meta.IcebergConnectionShortID = parsedConn.ShortID
+	meta.IcebergConnectionProject = parsedConn.Project
+	meta.IcebergConnectionLocation = parsedConn.Location
+	meta.IcebergBucket = parsedURI.Bucket
+	meta.StorageURI = parsedURI.URI
+	return meta, nil
+}
+
+func readAndValidateODPSLock(lockDir string, extras ...ManifestExtras) (*validatedODPSLock, error) {
+	state := &validatedODPSLock{
+		OutputsByName:          make(map[string]odpsOutputPort),
+		InputsByName:           make(map[string]odpsInputPort),
+		ResolvedOutputIceberg:  make(map[string]resolvedIcebergMetadata),
+		ResolvedInputIceberg:   make(map[string]resolvedIcebergMetadata),
+		DirectTableOutputNames: make(map[string]bool),
+	}
+	if strings.TrimSpace(lockDir) == "" {
+		return state, nil
+	}
 
 	odpsPath := filepath.Join(lockDir, "dataproduct.odps.yaml")
-	data, err := os.ReadFile(odpsPath)
+	realODPS, exists, err := resolveContainedLockFile(lockDir, odpsPath)
 	if err != nil {
-		return "", nil, byName
+		return nil, err
 	}
-	var doc odpsDoc
+	if !exists {
+		return state, nil
+	}
+
+	data, err := os.ReadFile(realODPS)
+	if err != nil {
+		return nil, fmt.Errorf("reading ODPS lockfile %q: %s", ScrubBearerTokens(odpsPath), ScrubBearerTokens(err.Error()))
+	}
+
+	var doc odpsLockDocument
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return "", nil, byName
+		return nil, fmt.Errorf("parsing ODPS lockfile %q: %s", ScrubBearerTokens(odpsPath), ScrubBearerTokens(err.Error()))
 	}
+
+	state.Location = strings.TrimSpace(doc.Location)
 	if doc.ID != "" {
 		slug := doc.ID
 		if idx := strings.LastIndex(doc.ID, ":"); idx >= 0 && idx < len(doc.ID)-1 {
 			slug = doc.ID[idx+1:]
 		}
-		productSlug = strings.TrimSpace(slug)
+		state.ProductSlug = strings.TrimSpace(slug)
 	}
 
-	all := make([]odpsOutputPort, 0, len(doc.OutputPortsCam)+len(doc.OutputPorts))
-	all = append(all, doc.OutputPortsCam...)
-	all = append(all, doc.OutputPorts...)
-	for _, p := range all {
+	allInputs := make([]odpsInputPort, 0, len(doc.InputPortsCam)+len(doc.InputPorts))
+	allInputs = append(allInputs, doc.InputPortsCam...)
+	allInputs = append(allInputs, doc.InputPorts...)
+	for _, in := range allInputs {
+		in.Name = strings.TrimSpace(in.Name)
+		if in.Name == "" {
+			continue
+		}
+		if _, exists := state.InputsByName[in.Name]; !exists {
+			state.InputsByName[in.Name] = in
+			state.OrderedInputs = append(state.OrderedInputs, in)
+		}
+	}
+
+	allOutputs := make([]odpsOutputPort, 0, len(doc.OutputPortsCam)+len(doc.OutputPorts))
+	allOutputs = append(allOutputs, doc.OutputPortsCam...)
+	allOutputs = append(allOutputs, doc.OutputPorts...)
+	for _, p := range allOutputs {
 		p.Name = strings.TrimSpace(p.Name)
 		if p.Name == "" {
 			continue
 		}
-		if _, exists := byName[p.Name]; !exists {
-			byName[p.Name] = p
-			ordered = append(ordered, p)
+		if _, exists := state.OutputsByName[p.Name]; !exists {
+			state.OutputsByName[p.Name] = p
+			state.OrderedOutputs = append(state.OrderedOutputs, p)
 		}
 	}
-	return productSlug, ordered, byName
+
+	var ext ManifestExtras
+	if len(extras) > 0 {
+		ext = extras[0]
+	}
+
+	transformNames := make(map[string]bool, len(doc.TransformationPortsCam)+len(doc.TransformationPorts)+len(ext.TransformNames))
+	transformTargets := make(map[string]bool, len(doc.TransformationPortsCam)+len(doc.TransformationPorts)+len(ext.TransformTargets))
+	for k, v := range ext.TransformNames {
+		if v {
+			transformNames[k] = true
+		}
+	}
+	for k, v := range ext.TransformTargets {
+		if v {
+			transformTargets[k] = true
+		}
+	}
+	allTransforms := make([]odpsTransformationPort, 0, len(doc.TransformationPortsCam)+len(doc.TransformationPorts))
+	allTransforms = append(allTransforms, doc.TransformationPortsCam...)
+	allTransforms = append(allTransforms, doc.TransformationPorts...)
+	for _, tr := range allTransforms {
+		if n := strings.TrimSpace(tr.Name); n != "" {
+			transformNames[n] = true
+		}
+		for _, tgt := range tr.TargetOutputsCam {
+			if t := strings.TrimSpace(tgt); t != "" {
+				transformTargets[t] = true
+			}
+		}
+		for _, tgt := range tr.TargetOutputs {
+			if t := strings.TrimSpace(tgt); t != "" {
+				transformTargets[t] = true
+			}
+		}
+	}
+
+	type siblingCheck struct {
+		portName string
+		meta     resolvedIcebergMetadata
+	}
+	type uriOwner struct {
+		tableKey  string
+		ownerDesc string
+	}
+	bySourceRef := make(map[string]siblingCheck, len(state.OrderedOutputs))
+	declaredInputIceberg := make(map[string]resolvedIcebergMetadata, len(state.OrderedInputs))
+	seenURIs := make(map[string]uriOwner, len(state.OrderedOutputs)+len(state.OrderedInputs))
+
+	for _, in := range state.OrderedInputs {
+		if in.Physical == nil {
+			continue
+		}
+		bq := in.Physical.effectiveBigQuery()
+		if bq == nil {
+			continue
+		}
+		meta, err := validateODPSBigQueryPort("input", in.Name, bq)
+		if err != nil {
+			return nil, err
+		}
+		if meta.StorageFormat == "iceberg" {
+			tableKey := "staging:" + in.Name
+			if prev, exists := seenURIs[meta.StorageURI]; exists && prev.tableKey != tableKey {
+				return nil, fmt.Errorf("[ERR_INVALID_ARGUMENT] input %q shares storage_uri %q with distinct BigLake table on %q", ScrubBearerTokens(in.Name), ScrubBearerTokens(meta.StorageURI), ScrubBearerTokens(prev.ownerDesc))
+			}
+			seenURIs[meta.StorageURI] = uriOwner{tableKey: tableKey, ownerDesc: in.Name}
+			declaredInputIceberg[in.Name] = meta
+			state.ResolvedInputIceberg[in.Name] = meta
+		}
+	}
+
+	for _, op := range state.OrderedOutputs {
+		mat := strings.ToLower(strings.TrimSpace(op.Materialization))
+		if mat == "table" {
+			state.DirectTableOutputNames[op.Name] = true
+		}
+
+		var bq *odpsBigQueryConfig
+		if op.Physical != nil {
+			bq = op.Physical.effectiveBigQuery()
+		}
+		meta, err := validateODPSBigQueryPort("output", op.Name, bq)
+		if err != nil {
+			return nil, err
+		}
+		state.ResolvedOutputIceberg[op.Name] = meta
+
+		srcRef := op.effectiveSourceRef()
+		if srcRef == "" && ext.OutputSourceRefs != nil {
+			srcRef = strings.TrimSpace(ext.OutputSourceRefs[op.Name])
+		}
+		isTransformBacked := transformTargets[op.Name] || (srcRef != "" && transformNames[srcRef])
+		if mat != "table" && !isTransformBacked && srcRef == "" && len(state.OrderedInputs) == 1 {
+			srcRef = state.OrderedInputs[0].Name
+		}
+
+		if mat != "table" && !isTransformBacked && srcRef != "" {
+			if declaredInMeta, hasDeclaredIn := declaredInputIceberg[srcRef]; hasDeclaredIn {
+				if meta.StorageFormat == "native" {
+					if bq != nil {
+						return nil, fmt.Errorf("[ERR_INVALID_ARGUMENT] output %q and input %q share source_ref %q but declare inconsistent BigQuery storage settings (storage_format, connection_id, storage_uri)", ScrubBearerTokens(op.Name), ScrubBearerTokens(srcRef), ScrubBearerTokens(srcRef))
+					}
+					loc := meta.Location
+					meta = declaredInMeta
+					if loc != "" {
+						meta.Location = loc
+					}
+					state.ResolvedOutputIceberg[op.Name] = meta
+				} else if !sameBigQueryStorageConfig(declaredInMeta, meta) {
+					return nil, fmt.Errorf("[ERR_INVALID_ARGUMENT] output %q and input %q share source_ref %q but declare inconsistent BigQuery storage settings (storage_format, connection_id, storage_uri)", ScrubBearerTokens(op.Name), ScrubBearerTokens(srcRef), ScrubBearerTokens(srcRef))
+				}
+			}
+			if prev, exists := bySourceRef[srcRef]; exists {
+				if !sameBigQueryStorageConfig(prev.meta, meta) {
+					return nil, fmt.Errorf("[ERR_INVALID_ARGUMENT] outputs %q and %q share source_ref %q but declare inconsistent BigQuery storage settings (storage_format, connection_id, storage_uri)", ScrubBearerTokens(prev.portName), ScrubBearerTokens(op.Name), ScrubBearerTokens(srcRef))
+				}
+			} else {
+				bySourceRef[srcRef] = siblingCheck{portName: op.Name, meta: meta}
+			}
+			if meta.StorageFormat == "iceberg" {
+				if existingInMeta, hasIn := state.ResolvedInputIceberg[srcRef]; hasIn && !sameBigQueryStorageConfig(existingInMeta, meta) {
+					return nil, fmt.Errorf("[ERR_INVALID_ARGUMENT] output %q and input %q share source_ref %q but declare inconsistent BigQuery storage settings (storage_format, connection_id, storage_uri)", ScrubBearerTokens(op.Name), ScrubBearerTokens(srcRef), ScrubBearerTokens(srcRef))
+				}
+				state.ResolvedInputIceberg[srcRef] = meta
+			}
+		}
+
+		if meta.StorageFormat == "iceberg" {
+			var tableKey string
+			switch {
+			case mat == "table":
+				tableKey = "direct:" + op.Name
+			case !isTransformBacked && srcRef != "":
+				tableKey = "staging:" + srcRef
+			default:
+				tableKey = "output:" + op.Name
+			}
+			if prev, exists := seenURIs[meta.StorageURI]; exists && prev.tableKey != tableKey {
+				return nil, fmt.Errorf("[ERR_INVALID_ARGUMENT] output %q shares storage_uri %q with distinct BigLake table on %q", ScrubBearerTokens(op.Name), ScrubBearerTokens(meta.StorageURI), ScrubBearerTokens(prev.ownerDesc))
+			}
+			seenURIs[meta.StorageURI] = uriOwner{tableKey: tableKey, ownerDesc: op.Name}
+		}
+	}
+
+	return state, nil
+}
+
+func sameBigQueryStorageConfig(a, b resolvedIcebergMetadata) bool {
+	return a.StorageFormat == b.StorageFormat &&
+		a.ConnectionID == b.ConnectionID &&
+		a.StorageURI == b.StorageURI
+}
+
+func effectivePortLocation(portLoc, lockLoc string) string {
+	if loc := strings.TrimSpace(portLoc); loc != "" {
+		return loc
+	}
+	return strings.TrimSpace(lockLoc)
+}
+
+// LoadCompiledLocation reads and validates dataproduct.odps.yaml in lockDir and returns the
+// resolved BigQuery location fallback (top-level odps.Location, or first non-empty port location).
+func LoadCompiledLocation(lockDir string) (string, error) {
+	state, err := readAndValidateODPSLock(lockDir)
+	if err != nil {
+		return "", err
+	}
+	if state == nil {
+		return "", nil
+	}
+	if state.Location != "" {
+		return state.Location, nil
+	}
+	for _, op := range state.OrderedOutputs {
+		if loc := strings.TrimSpace(state.ResolvedOutputIceberg[op.Name].Location); loc != "" {
+			return loc, nil
+		}
+	}
+	for _, in := range state.OrderedInputs {
+		if loc := strings.TrimSpace(state.ResolvedInputIceberg[in.Name].Location); loc != "" {
+			return loc, nil
+		}
+	}
+	return "", nil
+}
+
+func newCompiledOutputPort(portName, urn, lens, mat, viewQuery, viewSQL, schemaJSON string, meta compiledContractMeta, iceMeta resolvedIcebergMetadata, lockLoc string) *CompiledOutputPort {
+	storageFormat := iceMeta.StorageFormat
+	if storageFormat == "" {
+		storageFormat = "native"
+	}
+	return &CompiledOutputPort{
+		Name:                          portName,
+		URN:                           urn,
+		Lens:                          lens,
+		Materialization:               mat,
+		ViewQuery:                     viewQuery,
+		ViewSQL:                       viewSQL,
+		SchemaJSON:                    schemaJSON,
+		Location:                      effectivePortLocation(iceMeta.Location, lockLoc),
+		Sensitivity:                   meta.Sensitivity,
+		AuthorizedRoles:               meta.AuthorizedRoles,
+		FirstLevelApprovers:           meta.FirstLevelApprovers,
+		StorageFormat:                 storageFormat,
+		ConnectionID:                  iceMeta.ConnectionID,
+		IcebergConnectionResourceName: iceMeta.IcebergConnectionResourceName,
+		IcebergConnectionShortID:      iceMeta.IcebergConnectionShortID,
+		IcebergConnectionProject:      iceMeta.IcebergConnectionProject,
+		IcebergConnectionLocation:     iceMeta.IcebergConnectionLocation,
+		IcebergBucket:                 iceMeta.IcebergBucket,
+		StorageURI:                    iceMeta.StorageURI,
+	}
+}
+
+func newCompiledInputPort(portName, urn, recordName, source, schemaJSON string, iceMeta resolvedIcebergMetadata, lockLoc string) *CompiledInputPort {
+	storageFormat := iceMeta.StorageFormat
+	if storageFormat == "" {
+		storageFormat = "native"
+	}
+	return &CompiledInputPort{
+		Name:                          portName,
+		URN:                           urn,
+		RecordName:                    recordName,
+		TableName:                     recordName,
+		Source:                        source,
+		SchemaJSON:                    schemaJSON,
+		Location:                      effectivePortLocation(iceMeta.Location, lockLoc),
+		StorageFormat:                 storageFormat,
+		ConnectionID:                  iceMeta.ConnectionID,
+		IcebergConnectionResourceName: iceMeta.IcebergConnectionResourceName,
+		IcebergConnectionShortID:      iceMeta.IcebergConnectionShortID,
+		IcebergConnectionProject:      iceMeta.IcebergConnectionProject,
+		IcebergConnectionLocation:     iceMeta.IcebergConnectionLocation,
+		IcebergBucket:                 iceMeta.IcebergBucket,
+		StorageURI:                    iceMeta.StorageURI,
+	}
+}
+
+func readODPSOutputPorts(lockDir string) (string, []odpsOutputPort, map[string]odpsOutputPort) {
+	state, err := readAndValidateODPSLock(lockDir)
+	if err != nil || state == nil {
+		return "", nil, make(map[string]odpsOutputPort)
+	}
+	return state.ProductSlug, state.OrderedOutputs, state.OutputsByName
 }
 
 type odcsTermsDescription struct {
@@ -2250,14 +2865,29 @@ func parseCompiledContractMeta(data []byte, filePortName string, rejectBilateral
 	}, nil
 }
 
-// LoadCompiledOutputs reads compiled view SQL files and ODCS contracts from the lock directory.
-func LoadCompiledOutputs(lockDir, productSlug string) (map[string]*CompiledOutputPort, error) {
-	viewsDir := filepath.Join(lockDir, "views")
-	if fi, err := os.Stat(viewsDir); err != nil || !fi.IsDir() {
-		return make(map[string]*CompiledOutputPort), nil
+func readContainedDirectTableSchema(lockDir, portName string) (string, error) {
+	schemaPath := filepath.Join(lockDir, "schemas", portName+".schema.json")
+	realSchema, exists, err := resolveContainedLockFile(lockDir, schemaPath)
+	if err != nil {
+		return "", err
 	}
+	if !exists {
+		return "", nil
+	}
+	data, err := os.ReadFile(realSchema)
+	if err != nil {
+		return "", fmt.Errorf("reading direct table schema %q: %s", ScrubBearerTokens(schemaPath), ScrubBearerTokens(err.Error()))
+	}
+	return string(data), nil
+}
 
-	_, _, odpsPorts := readODPSOutputPorts(lockDir)
+// LoadCompiledOutputs reads compiled view SQL files, direct table schemas, and ODCS contracts from the lock directory.
+func LoadCompiledOutputs(lockDir, productSlug string, extras ...ManifestExtras) (map[string]*CompiledOutputPort, error) {
+	odpsState, err := readAndValidateODPSLock(lockDir, extras...)
+	if err != nil {
+		return nil, err
+	}
+	odpsPorts := odpsState.OutputsByName
 
 	contractsDir := filepath.Join(lockDir, "contracts")
 	contractMetas := make(map[string]compiledContractMeta)
@@ -2279,13 +2909,19 @@ func LoadCompiledOutputs(lockDir, productSlug string) (map[string]*CompiledOutpu
 		}
 	}
 
-	entries, err := os.ReadDir(viewsDir)
-	if err != nil {
-		return nil, fmt.Errorf("reading views directory %q: %w", viewsDir, err)
+	viewsDir := filepath.Join(lockDir, "views")
+	var viewEntries []os.DirEntry
+	if fi, err := os.Stat(viewsDir); err == nil && fi.IsDir() {
+		viewEntries, err = os.ReadDir(viewsDir)
+		if err != nil {
+			return nil, fmt.Errorf("reading views directory %q: %w", viewsDir, err)
+		}
 	}
 
-	outputs := make(map[string]*CompiledOutputPort, len(entries))
-	for _, e := range entries {
+	outputs := make(map[string]*CompiledOutputPort, len(viewEntries)+len(odpsState.OrderedOutputs))
+	seenOutputNames := make(map[string]bool, len(viewEntries)+len(odpsState.OrderedOutputs))
+
+	for _, e := range viewEntries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
 			continue
 		}
@@ -2320,26 +2956,63 @@ func LoadCompiledOutputs(lockDir, productSlug string) (map[string]*CompiledOutpu
 		if lens == "" {
 			lens = meta.Lens
 		}
-		if lens == "" {
+		if lens == "" && !strings.EqualFold(strings.TrimSpace(mat), "table") {
 			lens = inferLensFromName(portName)
 		}
+
+		schemaJSON := ""
+		if strings.EqualFold(strings.TrimSpace(mat), "table") {
+			schemaJSON, err = readContainedDirectTableSchema(lockDir, portName)
+			if err != nil {
+				return nil, err
+			}
+		}
+
+		iceMeta := odpsState.ResolvedOutputIceberg[portName]
 
 		mapKey := urn
 		if _, exists := outputs[mapKey]; exists {
 			return nil, fmt.Errorf("duplicate collision-resistant collection key %q", mapKey)
 		}
 
-		outputs[mapKey] = &CompiledOutputPort{
-			Name:                portName,
-			URN:                 urn,
-			Lens:                lens,
-			Materialization:     mat,
-			ViewQuery:           viewQuery,
-			ViewSQL:             viewSQL,
-			Sensitivity:         meta.Sensitivity,
-			AuthorizedRoles:     meta.AuthorizedRoles,
-			FirstLevelApprovers: meta.FirstLevelApprovers,
+		seenOutputNames[portName] = true
+		outputs[mapKey] = newCompiledOutputPort(portName, urn, lens, mat, viewQuery, viewSQL, schemaJSON, meta, iceMeta, odpsState.Location)
+	}
+
+	for _, op := range odpsState.OrderedOutputs {
+		if seenOutputNames[op.Name] {
+			continue
 		}
+		if !strings.EqualFold(strings.TrimSpace(op.Materialization), "table") {
+			continue
+		}
+		meta := contractMetas[op.Name]
+		urn := op.effectiveContractURN()
+		if urn == "" {
+			urn = meta.URN
+		}
+		if urn == "" {
+			urn = fmt.Sprintf("urn:supercargo:hub:contract:%s-%s:v1", productSlug, op.Name)
+		}
+		lens := strings.TrimSpace(op.Lens)
+		if lens == "" {
+			lens = meta.Lens
+		}
+
+		schemaJSON, err := readContainedDirectTableSchema(lockDir, op.Name)
+		if err != nil {
+			return nil, err
+		}
+
+		iceMeta := odpsState.ResolvedOutputIceberg[op.Name]
+
+		mapKey := urn
+		if _, exists := outputs[mapKey]; exists {
+			return nil, fmt.Errorf("duplicate collision-resistant collection key %q", mapKey)
+		}
+
+		seenOutputNames[op.Name] = true
+		outputs[mapKey] = newCompiledOutputPort(op.Name, urn, lens, "table", "", "", schemaJSON, meta, iceMeta, odpsState.Location)
 	}
 
 	return outputs, nil
@@ -2509,30 +3182,17 @@ func inferLensFromName(name string) string {
 }
 
 // LoadCompiledInputs reads ingress contracts and BigQuery schemas from the lock directory.
-func LoadCompiledInputs(lockDir, productSlug string) (map[string]*CompiledInputPort, error) {
+func LoadCompiledInputs(lockDir, productSlug string, extras ...ManifestExtras) (map[string]*CompiledInputPort, error) {
 	schemasDir := filepath.Join(lockDir, "schemas")
 	ingressDir := filepath.Join(lockDir, "ingress")
 
 	inputs := make(map[string]*CompiledInputPort)
 
-	type odpsInputPort struct {
-		Name   string `yaml:"name"`
-		Source string `yaml:"source"`
+	odpsState, err := readAndValidateODPSLock(lockDir, extras...)
+	if err != nil {
+		return nil, err
 	}
-	type odpsDoc struct {
-		InputPorts []odpsInputPort `yaml:"input_ports"`
-	}
-
-	odpsInputs := make(map[string]odpsInputPort)
-	odpsPath := filepath.Join(lockDir, "dataproduct.odps.yaml")
-	if data, err := os.ReadFile(odpsPath); err == nil {
-		var doc odpsDoc
-		if err := yaml.Unmarshal(data, &doc); err == nil {
-			for _, in := range doc.InputPorts {
-				odpsInputs[in.Name] = in
-			}
-		}
-	}
+	odpsInputs := odpsState.InputsByName
 
 	type ingressContractInfo struct {
 		URN        string
@@ -2589,12 +3249,17 @@ func LoadCompiledInputs(lockDir, productSlug string) (map[string]*CompiledInputP
 			}
 			base := strings.TrimSuffix(e.Name(), ".schema.json")
 			recordName := base
+			hasInternalPrefix := false
 			for _, sv := range slugVariants {
 				prefix := fmt.Sprintf("%s_internal.", sv)
 				if strings.HasPrefix(base, prefix) {
 					recordName = strings.TrimPrefix(base, prefix)
+					hasInternalPrefix = true
 					break
 				}
+			}
+			if !hasInternalPrefix && odpsState.DirectTableOutputNames[base] {
+				continue
 			}
 			sBytes, err := os.ReadFile(filepath.Join(schemasDir, e.Name()))
 			if err == nil {
@@ -2609,6 +3274,18 @@ func LoadCompiledInputs(lockDir, productSlug string) (map[string]*CompiledInputP
 		schemaKeys = append(schemaKeys, k)
 	}
 	sort.Strings(schemaKeys)
+
+	resolveInputIceberg := func(portName string) resolvedIcebergMetadata {
+		if iceMeta, ok := odpsState.ResolvedInputIceberg[portName]; ok {
+			return iceMeta
+		}
+		if len(odpsState.OrderedInputs) == 1 && len(odpsState.ResolvedInputIceberg) == 1 {
+			for _, v := range odpsState.ResolvedInputIceberg {
+				return v
+			}
+		}
+		return resolvedIcebergMetadata{StorageFormat: "native"}
+	}
 
 	if len(ingressInfo) > 0 {
 		for portName, info := range ingressInfo {
@@ -2649,19 +3326,14 @@ func LoadCompiledInputs(lockDir, productSlug string) (map[string]*CompiledInputP
 				source = op.Source
 			}
 
+			iceMeta := resolveInputIceberg(portName)
+
 			mapKey := urn
 			if _, exists := inputs[mapKey]; exists {
 				return nil, fmt.Errorf("duplicate collision-resistant collection key %q", mapKey)
 			}
 
-			inputs[mapKey] = &CompiledInputPort{
-				Name:       portName,
-				URN:        urn,
-				RecordName: recordName,
-				TableName:  recordName,
-				Source:     source,
-				SchemaJSON: schemaJSON,
-			}
+			inputs[mapKey] = newCompiledInputPort(portName, urn, recordName, source, schemaJSON, iceMeta, odpsState.Location)
 		}
 	} else if len(schemaFiles) > 0 {
 		seen := make(map[string]struct{})
@@ -2680,19 +3352,14 @@ func LoadCompiledInputs(lockDir, productSlug string) (map[string]*CompiledInputP
 				source = op.Source
 			}
 
+			iceMeta := resolveInputIceberg(recName)
+
 			mapKey := urn
 			if _, exists := inputs[mapKey]; exists {
 				return nil, fmt.Errorf("duplicate collision-resistant collection key %q", mapKey)
 			}
 
-			inputs[mapKey] = &CompiledInputPort{
-				Name:       recName,
-				URN:        urn,
-				RecordName: recName,
-				TableName:  recName,
-				Source:     source,
-				SchemaJSON: schemaJSON,
-			}
+			inputs[mapKey] = newCompiledInputPort(recName, urn, recName, source, schemaJSON, iceMeta, odpsState.Location)
 		}
 	}
 

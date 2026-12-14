@@ -174,3 +174,26 @@ output "bento_dlq_topics" {
   value       = { for k, m in module.bento_ingress : k => m.dlq_topic_id }
 }
 
+output "iceberg_bucket_names" {
+  description = "Map of Iceberg GCS bucket keys to provisioned bucket names"
+  value       = { for k, v in google_storage_bucket.iceberg : k => v.name }
+}
+
+output "iceberg_connection_ids" {
+  description = "Map of BigLake Iceberg connection keys to provisioned connection resource names"
+  value       = { for k, v in google_bigquery_connection.iceberg : k => v.name }
+}
+
+output "iceberg_connection_service_accounts" {
+  description = "Map of BigLake Iceberg connection keys to their provisioned Cloud Resource service account emails"
+  value       = { for k, v in google_bigquery_connection.iceberg : k => v.cloud_resource[0].service_account_id }
+}
+
+output "iceberg_table_ids" {
+  description = "Map of Iceberg BigLake input and direct output port keys to their BigQuery table IDs"
+  value = merge(
+    { for k, v in google_bigquery_table.inputs : k => v.table_id if lookup(local.internal_input_tables[k], "storage_format", "native") == "iceberg" },
+    { for k, v in google_bigquery_table.iceberg_output_tables : k => v.table_id }
+  )
+}
+

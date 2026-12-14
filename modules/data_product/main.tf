@@ -155,6 +155,21 @@ resource "google_bigquery_table" "inputs" {
   deletion_protection = var.bigquery_deletion_protection
   schema              = each.value.schema_json
   labels              = local.finops_labels
+
+  dynamic "biglake_configuration" {
+    for_each = lookup(each.value, "storage_format", "native") == "iceberg" ? [each.value] : []
+    content {
+      connection_id = var.manage_iceberg_connections ? google_bigquery_connection.iceberg[biglake_configuration.value.connection_id].name : biglake_configuration.value.connection_id
+      file_format   = "PARQUET"
+      table_format  = "ICEBERG"
+      storage_uri   = biglake_configuration.value.storage_uri
+    }
+  }
+
+  depends_on = [
+    google_storage_bucket.iceberg,
+    google_storage_bucket_iam_member.iceberg_connection_storage,
+  ]
 }
 
 resource "google_bigquery_table" "outputs" {
