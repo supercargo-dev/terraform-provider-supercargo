@@ -26,14 +26,15 @@ type mockHubServer struct {
 
 	mu sync.RWMutex
 
-	RegisterTeamHook          func(context.Context, *hubv1.RegisterTeamRequest) (*hubv1.RegisterTeamResponse, error)
-	GetTeamHook               func(context.Context, *hubv1.GetTeamRequest) (*hubv1.GetTeamResponse, error)
-	RegisterContractHook      func(context.Context, *hubv1.RegisterContractRequest) (*hubv1.RegisterContractResponse, error)
-	GetContractHook           func(context.Context, *hubv1.GetContractRequest) (*hubv1.GetContractResponse, error)
-	CheckDownstreamImpactHook func(context.Context, *hubv1.CheckDownstreamImpactRequest) (*hubv1.CheckDownstreamImpactResponse, error)
-	RegisterProductHook       func(context.Context, *hubv1.RegisterProductRequest) (*hubv1.RegisterProductResponse, error)
-	GetProductHook            func(context.Context, *hubv1.GetProductRequest) (*hubv1.GetProductResponse, error)
-	DeleteTeamHook            func(context.Context, *hubv1.DeleteTeamRequest) (*hubv1.DeleteTeamResponse, error)
+	RegisterTeamHook            func(context.Context, *hubv1.RegisterTeamRequest) (*hubv1.RegisterTeamResponse, error)
+	GetTeamHook                 func(context.Context, *hubv1.GetTeamRequest) (*hubv1.GetTeamResponse, error)
+	RegisterContractHook        func(context.Context, *hubv1.RegisterContractRequest) (*hubv1.RegisterContractResponse, error)
+	GetContractHook             func(context.Context, *hubv1.GetContractRequest) (*hubv1.GetContractResponse, error)
+	CheckDownstreamImpactHook   func(context.Context, *hubv1.CheckDownstreamImpactRequest) (*hubv1.CheckDownstreamImpactResponse, error)
+	RegisterProductHook         func(context.Context, *hubv1.RegisterProductRequest) (*hubv1.RegisterProductResponse, error)
+	GetProductHook              func(context.Context, *hubv1.GetProductRequest) (*hubv1.GetProductResponse, error)
+	ListSharedPlaneProductsHook func(context.Context, *hubv1.ListSharedPlaneProductsRequest) (*hubv1.ListSharedPlaneProductsResponse, error)
+	DeleteTeamHook              func(context.Context, *hubv1.DeleteTeamRequest) (*hubv1.DeleteTeamResponse, error)
 }
 
 func (m *mockHubServer) DeleteTeam(ctx context.Context, req *hubv1.DeleteTeamRequest) (*hubv1.DeleteTeamResponse, error) {
@@ -114,6 +115,16 @@ func (m *mockHubServer) GetProduct(ctx context.Context, req *hubv1.GetProductReq
 		return hook(ctx, req)
 	}
 	return m.UnimplementedHubServiceServer.GetProduct(ctx, req)
+}
+
+func (m *mockHubServer) ListSharedPlaneProducts(ctx context.Context, req *hubv1.ListSharedPlaneProductsRequest) (*hubv1.ListSharedPlaneProductsResponse, error) {
+	m.mu.RLock()
+	hook := m.ListSharedPlaneProductsHook
+	m.mu.RUnlock()
+	if hook != nil {
+		return hook(ctx, req)
+	}
+	return m.UnimplementedHubServiceServer.ListSharedPlaneProducts(ctx, req)
 }
 
 func startMockHubServer(t *testing.T) (*mockHubServer, *ProviderData, string) {

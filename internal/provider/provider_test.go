@@ -39,5 +39,5 @@ func TestNewProvider_ResourcesAndDataSources(t *testing.T) {
 
 	dataSources := p.DataSources(ctx)
 	assert.NotEmpty(t, dataSources)
-	assert.Len(t, dataSources, 2)
+	assert.Len(t, dataSources, 3)
 }
