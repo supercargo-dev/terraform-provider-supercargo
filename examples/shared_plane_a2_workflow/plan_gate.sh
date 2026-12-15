@@ -16,13 +16,13 @@ allow_destructive="${ALLOW_DESTRUCTIVE_APPLY:-false}"
 audit_note="${BREAK_GLASS_AUDIT_NOTE:-}"
 plan_input=""
 
-scrub_bearer() {
-  printf '%s' "$1" | LC_ALL=C sed -E 's/[Bb]earer[[:space:]]+[A-Za-z0-9._~+\/=-]+/Bearer [REDACTED]/g'
+mask_auth_tokens() {
+  printf '%s' "$1" | LC_ALL=C sed -E 's/[Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+[A-Za-z0-9._~+\/=-]+/Bearer [REDACTED]/g'
 }
 
 err_exit() {
   local msg
-  msg="$(scrub_bearer "$1")"
+  msg="$(mask_auth_tokens "$1")"
   printf '[PLAN-GATE] ERROR: %s\n' "$msg" >&2
   printf "Remediation Hint: Generate plan JSON with 'terraform show -json tfplan > tfplan.json' (or supply a non-empty audit note when allow_destructive_apply=\"true\").\n" >&2
   exit 2
@@ -154,9 +154,9 @@ destructive_count="$(jq -r '[.resource_changes[] | select(.change.actions | inde
 
 if [[ "$destructive_count" -gt 0 ]]; then
   if [[ "$allow_destructive" == "true" ]]; then
-    scrubbed_note="$(scrub_bearer "$audit_note")"
+    scrubbed_note="$(mask_auth_tokens "$audit_note")"
     destructive_summary="$(jq -r '[.resource_changes[] | select(.change.actions | index("delete") != null) | "\(.address // "<unknown>") (\(.change.actions | join(",")))"] | join(", ")' "$plan_file")"
-    scrubbed_summary="$(scrub_bearer "$destructive_summary")"
+    scrubbed_summary="$(mask_auth_tokens "$destructive_summary")"
     printf '[PLAN-GATE] BREAK-GLASS OVERRIDE: proceeding with %s destructive/replacement resource change(s) [audit_note="%s"]: %s\n' \
       "$destructive_count" "$scrubbed_note" "$scrubbed_summary" >&2
     printf '[PLAN-GATE] PASS (break-glass): %s destructive action(s) approved with audit note.\n' "$destructive_count"
@@ -164,7 +164,7 @@ if [[ "$destructive_count" -gt 0 ]]; then
   fi
 
   destructive_lines="$(jq -r '.resource_changes[] | select(.change.actions | index("delete") != null) | "  - \(.address // "<unknown>") (actions: \(.change.actions | join(",")))"' "$plan_file")"
-  scrubbed_lines="$(scrub_bearer "$destructive_lines")"
+  scrubbed_lines="$(mask_auth_tokens "$destructive_lines")"
   printf '[PLAN-GATE] FAIL: blocked %s destructive or replacement resource change(s) under Option A2 Zero-Destroy policy:\n' "$destructive_count" >&2
   printf '%s\n' "$scrubbed_lines" >&2
   printf 'Remediation Hint: Refactor the Terraform change to avoid destroy/replace, or re-run with allow_destructive_apply="true" and a non-empty break_glass_audit_note.\n' >&2

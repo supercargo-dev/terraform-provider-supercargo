@@ -53,6 +53,11 @@ variable "push_invoker_sa_email" {
   description = "Optional existing Push Invoker service account email (e.g. module.shared_domain.push_invoker_service_account_email). Defaults to the deterministic sc-push-<domain> formula."
   type        = string
   default     = ""
+
+  validation {
+    condition     = trimspace(var.push_invoker_sa_email) == "" || can(regex("^[a-z0-9-]+@[a-z0-9.-]+\\.iam\\.gserviceaccount\\.com$", trimspace(var.push_invoker_sa_email)))
+    error_message = "push_invoker_sa_email must be empty or a valid IAM service account email ending in .iam.gserviceaccount.com."
+  }
 }
 
 variable "create_push_invoker_sa" {
@@ -82,6 +87,11 @@ variable "service_name" {
   description = "Optional custom Cloud Run v2 service name. Defaults to sc-repair-relay-<domain> (truncated to 63 chars)."
   type        = string
   default     = ""
+
+  validation {
+    condition     = trimspace(var.service_name) == "" || can(regex("^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$", trimspace(var.service_name)))
+    error_message = "service_name must be empty or a valid 1-63 char Cloud Run service name matching ^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$."
+  }
 }
 
 variable "container_cpu" {

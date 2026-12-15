@@ -10,7 +10,8 @@ This directory provides a copy-paste reference Terraform root and GitHub Actions
 
 ## Prerequisites
 
-- **GCP Workload Identity Federation (WIF)**: Set repository/environment variables `GCP_WIF_PROVIDER`, `GCP_TERRAFORM_SA_EMAIL`, `GCP_PROJECT_ID`, `GCP_REGION`, `SUPERCARGO_HUB_ADDRESS`, `SUPERCARGO_HUB_AUDIENCE`, `SHARED_GATEWAY_SERVICE_NAME`, `SHARED_GATEWAY_URI`, and `SHARED_REPAIR_BUCKET`.
+- **GCP Workload Identity Federation (WIF)**: Set repository/environment variables `GCP_WIF_PROVIDER`, `GCP_TERRAFORM_SA_EMAIL`, `GCP_PROJECT_ID`, `GCP_REGION`, `SUPERCARGO_HUB_ADDRESS`, `SUPERCARGO_HUB_AUDIENCE`, `SHARED_GATEWAY_SERVICE_NAME`, `SHARED_GATEWAY_URI`, and `SHARED_REPAIR_BUCKET` (plus optional `SUPERCARGO_HUB_IAP_CLIENT_ID` when Hub sits behind IAP).
+- **`sc` CLI & Connect-RPC Hub URI**: The runner environment must have `sc` installed on `PATH` for `sc ops report-provisioning-state`. `SUPERCARGO_HUB_ADDRESS` must include the `https://` scheme so `SUPERCARGO_HUB_URI` resolves cleanly for Connect-RPC calls.
 - **GitHub `setup-terraform` Wrapper Disabled**: Keep `terraform_wrapper: false` so `terraform show -json` and `terraform output -json` emit clean JSON without stdout wrapper banners.
 - **`repository_dispatch` Payload Keys**: Hub dispatch events (`event_type: supercargo-product-converge`) supply `client_payload.domain` (required) and optional `client_payload.product_urn`. Break-glass inputs are strictly disabled on `repository_dispatch` and honored only via manual `workflow_dispatch`.
 - **Terraform State Backend**: Add a `backend "gcs" {}` block in `versions.tf` configured for your per-domain state prefix before deploying to production.

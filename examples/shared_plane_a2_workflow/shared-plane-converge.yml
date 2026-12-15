@@ -102,8 +102,12 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x ./plan_gate.sh
-          if ! ./plan_gate.sh tfplan.json 2> >(tee "$RUNNER_TEMP/converge_error.log" >&2); then
+          if ! ./plan_gate.sh tfplan.json 2>"$RUNNER_TEMP/converge_error.log"; then
+            cat "$RUNNER_TEMP/converge_error.log" >&2
             exit 1
+          fi
+          if [[ -s "$RUNNER_TEMP/converge_error.log" ]]; then
+            cat "$RUNNER_TEMP/converge_error.log" >&2
           fi
 
       - name: Terraform Apply
@@ -118,8 +122,8 @@ jobs:
         if: success()
         env:
           TARGET_PRODUCT_URN: ${{ inputs.product_urn || github.event.client_payload.product_urn || '' }}
-          HUB_ADDRESS: ${{ vars.SUPERCARGO_HUB_ADDRESS }}
-          HUB_AUDIENCE: ${{ vars.SUPERCARGO_HUB_AUDIENCE }}
+          SUPERCARGO_HUB_URI: ${{ vars.SUPERCARGO_HUB_ADDRESS }}
+          SUPERCARGO_HUB_IAP_CLIENT_ID: ${{ vars.SUPERCARGO_HUB_IAP_CLIENT_ID }}
         run: |
           set -euo pipefail
           urns=()
@@ -140,20 +144,26 @@ jobs:
         if: failure()
         env:
           TARGET_PRODUCT_URN: ${{ inputs.product_urn || github.event.client_payload.product_urn || '' }}
-          HUB_ADDRESS: ${{ vars.SUPERCARGO_HUB_ADDRESS }}
-          HUB_AUDIENCE: ${{ vars.SUPERCARGO_HUB_AUDIENCE }}
+          SUPERCARGO_HUB_URI: ${{ vars.SUPERCARGO_HUB_ADDRESS }}
+          SUPERCARGO_HUB_IAP_CLIENT_ID: ${{ vars.SUPERCARGO_HUB_IAP_CLIENT_ID }}
         run: |
           set -euo pipefail
           raw_err="Option A2 convergence failed in workflow run ${GITHUB_RUN_ID}"
           if [[ -s "$RUNNER_TEMP/converge_error.log" ]]; then
             raw_err="$(tail -c 1024 "$RUNNER_TEMP/converge_error.log" | tr '\n' ' ')"
           fi
-          SCRUBBED_ERROR="$(printf '%s' "$raw_err" | sed -E 's/[Bb]earer[[:space:]]+[A-Za-z0-9._~+\/=-]+/Bearer [REDACTED]/g')"
+          SCRUBBED_ERROR="$(printf '%s' "$raw_err" | sed -E 's/[Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+[A-Za-z0-9._~+\/=-]+/Bearer [REDACTED]/g')"
+          if [[ -z "${SCRUBBED_ERROR//[[:space:]]/}" ]]; then
+            SCRUBBED_ERROR="Option A2 convergence failed in workflow run ${GITHUB_RUN_ID}"
+          fi
           urns=()
           if [[ -n "${TARGET_PRODUCT_URN}" ]]; then
             urns+=("${TARGET_PRODUCT_URN}")
           else
             mapfile -t urns < <(terraform output -json product_urns 2>/dev/null | jq -r '.[]' || true)
+            if [[ ${#urns[@]} -eq 0 && -f tfplan.json ]]; then
+              mapfile -t urns < <(jq -r '.planned_values.outputs.product_urns.value[]?' tfplan.json 2>/dev/null || true)
+            fi
           fi
           for urn in "${urns[@]}"; do
             [[ -z "$urn" ]] && continue

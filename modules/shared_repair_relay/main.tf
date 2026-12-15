@@ -23,8 +23,8 @@ resource "google_storage_bucket_iam_member" "repair_domain_viewer" {
 
   condition {
     title       = "domain_prefix_only_${var.domain}"
-    description = "Restricts repair relay GCS reads to objects under ${var.domain}/."
-    expression  = "resource.name.startsWith(\"projects/_/buckets/${var.repair_bucket}/objects/${var.domain}/\")"
+    description = "Restricts repair relay GCS reads and prefix listings to objects under ${var.domain}/."
+    expression  = "resource.name.startsWith(\"projects/_/buckets/${var.repair_bucket}/objects/${var.domain}/\") || (resource.type == \"storage.googleapis.com/Bucket\" && api.getAttribute(\"storage.googleapis.com/objectListPrefix\", \"\").startsWith(\"${var.domain}/\"))"
   }
 }
 
@@ -117,6 +117,13 @@ resource "google_cloud_run_v2_service" "repair_relay" {
   traffic {
     type    = "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
     percent = 100
+  }
+
+  lifecycle {
+    precondition {
+      condition     = !(var.create_push_invoker_sa && trimspace(var.push_invoker_sa_email) != "")
+      error_message = "create_push_invoker_sa cannot be true when push_invoker_sa_email is explicitly supplied."
+    }
   }
 }
 

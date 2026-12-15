@@ -80,6 +80,14 @@ func TestModules_SharedRepairRelay_AST(t *testing.T) {
 		assert.Contains(t, invokersCond, "allUsers")
 		assert.Contains(t, invokersCond, "allAuthenticatedUsers")
 
+		saEmailVal := spFindNestedBlock(vars["push_invoker_sa_email"].Body, "validation")
+		require.NotNil(t, saEmailVal, "push_invoker_sa_email must declare validation")
+		assert.Contains(t, spExprString(files["variables.tf"].Bytes, saEmailVal.Body.Attributes["condition"].Expr), `iam\\.gserviceaccount\\.com`)
+
+		svcNameVal := spFindNestedBlock(vars["service_name"].Body, "validation")
+		require.NotNil(t, svcNameVal, "service_name must declare validation")
+		assert.Contains(t, spExprString(files["variables.tf"].Bytes, svcNameVal.Body.Attributes["condition"].Expr), "^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$")
+
 		spAssertLabelsValidation(t, "shared_repair_relay", files["variables.tf"])
 	})
 
@@ -122,6 +130,8 @@ func TestModules_SharedRepairRelay_AST(t *testing.T) {
 		require.NotNil(t, condBlk, "repair_domain_viewer must enforce domain prefix IAM condition")
 		condExpr := spExprString(mainFile.Bytes, condBlk.Body.Attributes["expression"].Expr)
 		assert.Contains(t, condExpr, `resource.name.startsWith(\"projects/_/buckets/${var.repair_bucket}/objects/${var.domain}/\")`)
+		assert.Contains(t, condExpr, `resource.type == \"storage.googleapis.com/Bucket\"`)
+		assert.Contains(t, condExpr, `api.getAttribute(\"storage.googleapis.com/objectListPrefix\", \"\").startsWith(\"${var.domain}/\")`)
 
 		relay := spFindBlock(mainBody, "resource", "google_cloud_run_v2_service", "repair_relay")
 		require.NotNil(t, relay)
@@ -198,6 +208,14 @@ func TestModules_SharedRepairRelay_AST(t *testing.T) {
 		require.NotNil(t, traffic)
 		assert.Contains(t, spExprString(mainFile.Bytes, traffic.Body.Attributes["type"].Expr), "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST")
 		assert.Equal(t, "100", strings.TrimSpace(spExprString(mainFile.Bytes, traffic.Body.Attributes["percent"].Expr)))
+
+		lifecycleBlk := spFindNestedBlock(relay.Body, "lifecycle")
+		require.NotNil(t, lifecycleBlk, "repair_relay must declare lifecycle precondition")
+		precond := spFindNestedBlock(lifecycleBlk.Body, "precondition")
+		require.NotNil(t, precond)
+		precondExpr := spExprString(mainFile.Bytes, precond.Body.Attributes["condition"].Expr)
+		assert.Contains(t, precondExpr, "var.create_push_invoker_sa")
+		assert.Contains(t, precondExpr, "var.push_invoker_sa_email")
 
 		authInvokers := spFindBlock(mainBody, "resource", "google_cloud_run_v2_service_iam_member", "authorized_invokers")
 		require.NotNil(t, authInvokers)
@@ -383,19 +401,9 @@ func TestExamples_SharedPlaneA2Workflow_AST(t *testing.T) {
 		assert.False(t, wf.Concurrency.CancelInProgress, "cancel-in-progress must be false per domain")
 		assert.Contains(t, wf.Concurrency.Group, "domain")
 
-		require.NotEmpty(t, wf.Jobs)
-		var steps []struct {
-			Name string            `yaml:"name"`
-			If   string            `yaml:"if"`
-			Uses string            `yaml:"uses"`
-			With map[string]any    `yaml:"with"`
-			Env  map[string]string `yaml:"env"`
-			Run  string            `yaml:"run"`
-		}
-		for _, job := range wf.Jobs {
-			steps = job.Steps
-			break
-		}
+		convergeJob, ok := wf.Jobs["converge"]
+		require.True(t, ok, "workflow must define jobs.converge")
+		steps := convergeJob.Steps
 		require.NotEmpty(t, steps)
 
 		var authFound, setupFound bool
@@ -414,22 +422,28 @@ func TestExamples_SharedPlaneA2Workflow_AST(t *testing.T) {
 
 			if strings.Contains(st.Run, "./plan_gate.sh") {
 				gateIdx = idx
+				assert.NotContains(t, st.Run, "2> >(", "plan_gate step must capture stderr synchronously without async tee")
 			}
 			if strings.Contains(st.Run, "terraform apply") {
 				applyIdx = idx
 			}
 			if strings.Contains(st.Run, "sc ops report-provisioning-state") && strings.Contains(st.Run, "--state READY") {
 				readyIdx = idx
+				assert.Contains(t, st.Env, "SUPERCARGO_HUB_URI", "READY step must bind SUPERCARGO_HUB_URI for sc CLI")
+				assert.Contains(t, st.Env, "SUPERCARGO_HUB_IAP_CLIENT_ID", "READY step must bind optional SUPERCARGO_HUB_IAP_CLIENT_ID")
 				assert.Contains(t, st.Run, "--product-urn")
 				assert.Contains(t, st.Run, "--apply-run-id")
 			}
 			if strings.Contains(st.Run, "sc ops report-provisioning-state") && strings.Contains(st.Run, "--state FAILED") {
 				failedIdx = idx
 				assert.Contains(t, st.If, "failure()")
+				assert.Contains(t, st.Env, "SUPERCARGO_HUB_URI", "FAILED step must bind SUPERCARGO_HUB_URI for sc CLI")
+				assert.Contains(t, st.Env, "SUPERCARGO_HUB_IAP_CLIENT_ID", "FAILED step must bind optional SUPERCARGO_HUB_IAP_CLIENT_ID")
 				assert.Contains(t, st.Run, "--product-urn")
 				assert.Contains(t, st.Run, "--error")
 				assert.Contains(t, st.Run, "--apply-run-id")
 				assert.Contains(t, st.Run, "Bearer [REDACTED]")
+				assert.Contains(t, st.Run, "planned_values.outputs.product_urns.value")
 			}
 		}
 
@@ -487,6 +501,7 @@ func TestPlanGate_Script(t *testing.T) {
 	require.NoError(t, syntaxErr, "bash -n failed: %s", string(syntaxOut))
 
 	syntheticToken := "Bear" + "er " + "eyJsynthetic_test_token_12345"
+	syntheticUpperToken := "BEAR" + "ER " + "eyJsynthetic_upper_token_67890"
 
 	type planCase struct {
 		name           string
@@ -632,6 +647,15 @@ func TestPlanGate_Script(t *testing.T) {
 			wantStdoutSub:  "[PLAN-GATE] PASS (break-glass):",
 			wantStderrSub:  "Bearer [REDACTED]",
 			forbidTokenOut: syntheticToken,
+		},
+		{
+			name:           "uppercase_BEARER_scrubbed_in_break_glass_audit_note",
+			planBody:       strPtr(`{"resource_changes":[{"address":"google_bigquery_table.dlq","change":{"actions":["delete"]}}]}`),
+			env:            []string{"ALLOW_DESTRUCTIVE_APPLY=true", "BREAK_GLASS_AUDIT_NOTE=retry auth " + syntheticUpperToken + " done"},
+			wantExit:       0,
+			wantStdoutSub:  "[PLAN-GATE] PASS (break-glass):",
+			wantStderrSub:  "Bearer [REDACTED]",
+			forbidTokenOut: syntheticUpperToken,
 		},
 		{
 			name:           "bearer_scrubbed_in_error_path",
