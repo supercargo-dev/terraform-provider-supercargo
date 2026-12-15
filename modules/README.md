@@ -23,6 +23,9 @@
 - `analytics_runner/`: Provisions Cloud Run v2 Job and Cloud Scheduler trigger for autonomous transformation pipelines (dbt, SQLMesh) in BigQuery.
 - `bootstrap_platform/`: Stage-1 turnkey pure-Google blueprint provisioning Hub, Vault, KMS, WIF, Vault BigQuery dataset (`token_mappings`), and split-project/single-project IAM with zero `supercargo` provider dependencies.
 - `bootstrap_application/`: Stage-2 turnkey application blueprint registering the initial `supercargo_team`, BigQuery KMS decrypter connection, and starter Data Product Gateway with Hub/Vault/KMS IAM bindings.
+- `shared_data_plane/`: Provisions the central multi-domain Shared Data Plane (Shared Gateway Cloud Run v2 service, `clean-shared` & `dlq-shared` Pub/Sub topics, central `dlq` BigQuery dataset & `dlq_all` union view, and quarantined repair GCS bucket).
+- `shared_domain/`: Provisions an isolated per-domain shared data plane stack (`raw-shared-<domain>` topic, deterministic `sc-push-<domain>` OIDC Push Invoker SA, `dlq.<domain>` BigQuery table, and per-product `<slug>_internal` landing tables + filtered `clean-shared` subscriptions).
+- `shared_repair_relay/`: Provisions a domain-scoped Cloud Run v2 Bento repair relay running as `sc-push-<domain>` with prefix-scoped GCS `roles/storage.objectViewer` IAM isolation (`<repair_bucket>/<domain>/`).
 
 ## BC-7 Breaking Change & Migration Guide
 
@@ -100,3 +103,13 @@ resource "google_bigquery_table" "tables" {
   }
   ```
 - **Recommendation**: Module consumers and cross-project IAM configurations should reference deterministic service account formulas (`<sa-name>@${var.project_id}.iam.gserviceaccount.com`) rather than dynamic resource outputs when configuring plan-sensitive collections.
+
+## Shared Data Plane Architecture (Option A2)
+
+The Option A2 shared-plane stack splits central platform infrastructure from autonomous per-domain convergence across three composable modules:
+
+1. **Central Plane (`modules/shared_data_plane`)**: Operated once by the platform team to provision the Shared Gateway Cloud Run v2 service, central `clean-shared` and `dlq-shared` Pub/Sub topics, central `dlq` BigQuery dataset + `dlq_all` union view, and the shared GCS repair bucket.
+2. **Domain Stack (`modules/shared_domain`)**: Queries `data.supercargo_shared_plane_products` for a single domain, provisioning `raw-shared-<domain>`, the deterministic `sc-push-<domain>` OIDC Push Invoker SA, `dlq.<domain>`, and per-product `<slug>_internal` landing tables with filtered `clean-shared` BigQuery subscriptions.
+3. **Domain Repair Relay (`modules/shared_repair_relay`)**: Runs the Bento repair relay (`/etc/bento/repair_relay.yaml`) as `sc-push-<domain>` (`create_push_invoker_sa = false` when composed with `shared_domain`) with `roles/storage.objectViewer` strictly constrained by an IAM condition to `projects/_/buckets/<repair_bucket>/objects/<domain>/`.
+
+See [`examples/shared_plane_a2_workflow/`](../examples/shared_plane_a2_workflow/README.md) for the reference domain root composition, fail-closed zero-destroy `plan_gate.sh`, and GitHub Actions convergence workflow (`shared-plane-converge.yml`).
