@@ -1,0 +1,165 @@
+name: Shared Plane Domain Convergence (Option A2)
+
+on:
+  workflow_dispatch:
+    inputs:
+      domain:
+        description: Business domain slug to converge (e.g. payments, orders)
+        required: true
+        type: string
+      product_urn:
+        description: Optional Data Product URN override for Hub provisioning state reporting
+        required: false
+        default: ""
+        type: string
+      allow_destructive_apply:
+        description: Break-glass override ('true' requires non-empty break_glass_audit_note)
+        required: false
+        default: "false"
+        type: string
+      break_glass_audit_note:
+        description: Mandatory audit reason when allow_destructive_apply is 'true'
+        required: false
+        default: ""
+        type: string
+  repository_dispatch:
+    types:
+      - supercargo-product-converge
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: shared-plane-${{ inputs.domain || github.event.client_payload.domain }}
+  cancel-in-progress: false
+
+jobs:
+  converge:
+    name: Converge Domain Shared Plane
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/shared_plane_a2_workflow
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud (WIF)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_TERRAFORM_SA_EMAIL }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Terraform Init
+        env:
+          TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
+          TF_VAR_region: ${{ vars.GCP_REGION }}
+          TF_VAR_domain: ${{ inputs.domain || github.event.client_payload.domain }}
+          TF_VAR_hub_address: ${{ vars.SUPERCARGO_HUB_ADDRESS }}
+          TF_VAR_hub_oidc_audience: ${{ vars.SUPERCARGO_HUB_AUDIENCE }}
+          TF_VAR_shared_gateway_service_name: ${{ vars.SHARED_GATEWAY_SERVICE_NAME }}
+          TF_VAR_shared_gateway_uri: ${{ vars.SHARED_GATEWAY_URI }}
+          TF_VAR_repair_bucket: ${{ vars.SHARED_REPAIR_BUCKET }}
+        run: |
+          set -euo pipefail
+          if ! terraform init -input=false -no-color 2>"$RUNNER_TEMP/converge_error.log"; then
+            cat "$RUNNER_TEMP/converge_error.log" >&2
+            exit 1
+          fi
+
+      - name: Terraform Plan and Export JSON
+        env:
+          TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
+          TF_VAR_region: ${{ vars.GCP_REGION }}
+          TF_VAR_domain: ${{ inputs.domain || github.event.client_payload.domain }}
+          TF_VAR_hub_address: ${{ vars.SUPERCARGO_HUB_ADDRESS }}
+          TF_VAR_hub_oidc_audience: ${{ vars.SUPERCARGO_HUB_AUDIENCE }}
+          TF_VAR_shared_gateway_service_name: ${{ vars.SHARED_GATEWAY_SERVICE_NAME }}
+          TF_VAR_shared_gateway_uri: ${{ vars.SHARED_GATEWAY_URI }}
+          TF_VAR_repair_bucket: ${{ vars.SHARED_REPAIR_BUCKET }}
+        run: |
+          set -euo pipefail
+          if ! terraform plan -input=false -no-color -out=tfplan 2>"$RUNNER_TEMP/converge_error.log"; then
+            cat "$RUNNER_TEMP/converge_error.log" >&2
+            exit 1
+          fi
+          if ! terraform show -json tfplan > tfplan.json 2>"$RUNNER_TEMP/converge_error.log"; then
+            cat "$RUNNER_TEMP/converge_error.log" >&2
+            exit 1
+          fi
+
+      - name: Run Option A2 Zero-Destroy Plan Gate
+        env:
+          ALLOW_DESTRUCTIVE_APPLY: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_destructive_apply || 'false' }}
+          BREAK_GLASS_AUDIT_NOTE: ${{ github.event_name == 'workflow_dispatch' && inputs.break_glass_audit_note || '' }}
+        run: |
+          set -euo pipefail
+          chmod +x ./plan_gate.sh
+          if ! ./plan_gate.sh tfplan.json 2> >(tee "$RUNNER_TEMP/converge_error.log" >&2); then
+            exit 1
+          fi
+
+      - name: Terraform Apply
+        run: |
+          set -euo pipefail
+          if ! terraform apply -input=false -no-color -auto-approve tfplan 2>"$RUNNER_TEMP/converge_error.log"; then
+            cat "$RUNNER_TEMP/converge_error.log" >&2
+            exit 1
+          fi
+
+      - name: Report READY Provisioning State
+        if: success()
+        env:
+          TARGET_PRODUCT_URN: ${{ inputs.product_urn || github.event.client_payload.product_urn || '' }}
+          HUB_ADDRESS: ${{ vars.SUPERCARGO_HUB_ADDRESS }}
+          HUB_AUDIENCE: ${{ vars.SUPERCARGO_HUB_AUDIENCE }}
+        run: |
+          set -euo pipefail
+          urns=()
+          if [[ -n "${TARGET_PRODUCT_URN}" ]]; then
+            urns+=("${TARGET_PRODUCT_URN}")
+          else
+            mapfile -t urns < <(terraform output -json product_urns 2>/dev/null | jq -r '.[]' || true)
+          fi
+          for urn in "${urns[@]}"; do
+            [[ -z "$urn" ]] && continue
+            sc ops report-provisioning-state \
+              --product-urn "$urn" \
+              --state READY \
+              --apply-run-id "$GITHUB_RUN_ID"
+          done
+
+      - name: Report FAILED Provisioning State
+        if: failure()
+        env:
+          TARGET_PRODUCT_URN: ${{ inputs.product_urn || github.event.client_payload.product_urn || '' }}
+          HUB_ADDRESS: ${{ vars.SUPERCARGO_HUB_ADDRESS }}
+          HUB_AUDIENCE: ${{ vars.SUPERCARGO_HUB_AUDIENCE }}
+        run: |
+          set -euo pipefail
+          raw_err="Option A2 convergence failed in workflow run ${GITHUB_RUN_ID}"
+          if [[ -s "$RUNNER_TEMP/converge_error.log" ]]; then
+            raw_err="$(tail -c 1024 "$RUNNER_TEMP/converge_error.log" | tr '\n' ' ')"
+          fi
+          SCRUBBED_ERROR="$(printf '%s' "$raw_err" | sed -E 's/[Bb]earer[[:space:]]+[A-Za-z0-9._~+\/=-]+/Bearer [REDACTED]/g')"
+          urns=()
+          if [[ -n "${TARGET_PRODUCT_URN}" ]]; then
+            urns+=("${TARGET_PRODUCT_URN}")
+          else
+            mapfile -t urns < <(terraform output -json product_urns 2>/dev/null | jq -r '.[]' || true)
+          fi
+          for urn in "${urns[@]}"; do
+            [[ -z "$urn" ]] && continue
+            sc ops report-provisioning-state \
+              --product-urn "$urn" \
+              --state FAILED \
+              --error "$SCRUBBED_ERROR" \
+              --apply-run-id "$GITHUB_RUN_ID"
+          done
