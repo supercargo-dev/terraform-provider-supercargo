@@ -30,6 +30,10 @@ get_file_mode() {
   fi
 }
 
+run_isolated_make() {
+  env -u MAKEFLAGS -u MAKELEVEL -u MFLAGS make --no-print-directory "$@"
+}
+
 # ---------------------------------------------------------------------------
 # Test 1: Unformatted Go file fmt-check rejection (combined + stderr check)
 # ---------------------------------------------------------------------------
@@ -51,13 +55,13 @@ return x+1
 EOF
 
 set +e
-t1_combined="$(make -C "$T1_DIR" fmt-check 2>&1)"
+t1_combined="$(run_isolated_make -C "$T1_DIR" fmt-check 2>&1)"
 t1_rc=$?
 set -e
 [ "$t1_rc" -ne 0 ] || fail "Test 1: expected make fmt-check to fail on unformatted Go file"
 
 set +e
-make -C "$T1_DIR" fmt-check >"$T1_DIR/stdout.txt" 2>"$T1_DIR/stderr.txt"
+run_isolated_make -C "$T1_DIR" fmt-check >"$T1_DIR/stdout.txt" 2>"$T1_DIR/stderr.txt"
 t1_stderr_rc=$?
 set -e
 [ "$t1_stderr_rc" -ne 0 ] || fail "Test 1: expected stderr check run to fail"
@@ -78,7 +82,7 @@ case "$t1_stderr" in
 esac
 
 gofmt -w "$T1_DIR/bad_fmt.go"
-make -C "$T1_DIR" fmt-check >/dev/null 2>&1 || fail "Test 1: expected make fmt-check to pass after gofmt -w"
+run_isolated_make -C "$T1_DIR" fmt-check >/dev/null 2>&1 || fail "Test 1: expected make fmt-check to pass after gofmt -w"
 printf 'PASS: Test 1 (fmt-check rejection & remediation)\n'
 
 # ---------------------------------------------------------------------------
@@ -309,7 +313,7 @@ EOF
   )"
   t4_bad_rc=$?
   set -e
-  [ "$t4_bad_rc" -ne 0 ] || fail "Test 4: expected GetProviderSchema validation to reject invalid supercargo_team attribute"
+  [ "$t4_bad_rc" -ne 0 ] || fail "Test 4: expected GetProviderSchema validation to reject invalid supercargo_team attribute: $t4_bad_out"
   printf 'PASS: Test 4 (offline mirror + dev_overrides + GetProviderSchema RPC validation)\n'
 else
   set +e
