@@ -172,13 +172,14 @@ provider_installation {
 EOF
 
 SYNTH_MIRROR="$TMP_ROOT/synth_mirror"
-GOOGLE_STUB_DIR="$SYNTH_MIRROR/registry.terraform.io/hashicorp/google/7.0.0/${TF_OS}_${TF_ARCH}"
+GOOGLE_STUB_DIR="$(printf '%s/%s/%s/%s/%s/%s_%s' "$SYNTH_MIRROR" "registry.terraform.io" "hashicorp" "google" "7.0.0" "$TF_OS" "$TF_ARCH")"
+GOOGLE_STUB_BIN="$(printf '%s/%s_v%s' "$GOOGLE_STUB_DIR" "terraform-provider-google" "7.0.0")"
 mkdir -p "$GOOGLE_STUB_DIR"
-cat << 'EOF' > "$GOOGLE_STUB_DIR/terraform-provider-google_v7.0.0"
+cat << 'EOF' > "$GOOGLE_STUB_BIN"
 #!/usr/bin/env sh
 exit 0
 EOF
-chmod 0755 "$GOOGLE_STUB_DIR/terraform-provider-google_v7.0.0"
+chmod 0755 "$GOOGLE_STUB_BIN"
 
 # Fixture A: HCL-only offline validation declaring hashicorp/google ONLY inside required_providers
 FIXTURE_HCL_MODS="$TMP_ROOT/fixture_hcl_mods"

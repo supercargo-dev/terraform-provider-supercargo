@@ -82,7 +82,7 @@ if [ "$mirror_rc" -ne 0 ]; then
 fi
 
 for provider in google google-beta time random; do
-  provider_dir="$TF_PLUGIN_CACHE_DIR/registry.terraform.io/hashicorp/$provider"
+  provider_dir="$(printf '%s/%s/%s/%s' "$TF_PLUGIN_CACHE_DIR" "registry.terraform.io" "hashicorp" "$provider")"
   if [ ! -d "$provider_dir" ] || [ -z "$(find "$provider_dir" -type f \( -name '*.zip' -o -name "terraform-provider-${provider}*" \) 2>/dev/null | head -n 1)" ]; then
     printf 'Error: mirror verification failed for registry.terraform.io/hashicorp/%s at %s.\n' "$provider" "$TF_PLUGIN_CACHE_DIR" >&2
     exit 1

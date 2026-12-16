@@ -22,13 +22,15 @@ _sc_is_writable_dir() {
 _sc_configure_go_env() {
   local base_tmp="${TMPDIR:-/tmp}"
   base_tmp="${base_tmp%/}"
+  local uid_suffix
+  uid_suffix="$(id -u)"
 
   local current_gocache="${GOCACHE:-}"
   if [ -z "$current_gocache" ]; then
     current_gocache="$(go env GOCACHE 2>/dev/null || true)"
   fi
   if ! _sc_is_writable_dir "$current_gocache"; then
-    local fallback_gocache="${base_tmp}/supercargo-tf-gocache"
+    local fallback_gocache="${base_tmp}/supercargo-tf-gocache-${uid_suffix}"
     mkdir -p "$fallback_gocache" 2>/dev/null || true
     chmod 0700 "$fallback_gocache" 2>/dev/null || true
     export GOCACHE="$fallback_gocache"
@@ -44,7 +46,7 @@ _sc_configure_go_env() {
     current_gotmpdir="$base_tmp"
   fi
   if ! _sc_is_writable_dir "$current_gotmpdir"; then
-    local fallback_gotmp="${base_tmp}/supercargo-tf-gotmp"
+    local fallback_gotmp="${base_tmp}/supercargo-tf-gotmp-${uid_suffix}"
     mkdir -p "$fallback_gotmp" 2>/dev/null || true
     chmod 0700 "$fallback_gotmp" 2>/dev/null || true
     export GOTMPDIR="$fallback_gotmp"

@@ -12,7 +12,8 @@ fmt:
 	terraform fmt -recursive
 
 fmt-check:
-	@unformatted="$$(gofmt -l .)"; \
+	@set -e; \
+	unformatted="$$(gofmt -l .)"; \
 	if [ -n "$$unformatted" ]; then \
 		printf '%s\n' "$$unformatted" >&2; \
 		printf '%s\n' "Go files are not formatted. Run 'make fmt'." >&2; \

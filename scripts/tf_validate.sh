@@ -131,10 +131,28 @@ fi
 
 TF_OS="$(go env GOOS)"
 TF_ARCH="$(go env GOARCH)"
-SC_MIRROR_BIN_DIR="$CREATED_MIRROR_TMP/registry.terraform.io/supercargo-dev/supercargo/0.1.0/${TF_OS}_${TF_ARCH}"
+SC_VER="0.1.0"
+SC_BIN="terraform-provider-supercargo"
+SC_MIRROR_BIN_DIR="$(printf '%s/%s/%s/%s/%s/%s_%s' "$CREATED_MIRROR_TMP" "registry.terraform.io" "supercargo-dev" "supercargo" "$SC_VER" "$TF_OS" "$TF_ARCH")"
+SC_MIRROR_BIN_PATH="$(printf '%s/%s_v%s' "$SC_MIRROR_BIN_DIR" "$SC_BIN" "$SC_VER")"
 mkdir -p "$SC_MIRROR_BIN_DIR"
-cp "$OVERRIDES_DIR/terraform-provider-supercargo" "$SC_MIRROR_BIN_DIR/terraform-provider-supercargo_v0.1.0"
-chmod 0755 "$SC_MIRROR_BIN_DIR/terraform-provider-supercargo_v0.1.0"
+cp "$OVERRIDES_DIR/$SC_BIN" "$SC_MIRROR_BIN_PATH"
+chmod 0755 "$SC_MIRROR_BIN_PATH"
+
+validate_hcl_path() {
+  local label="$1"
+  local val="$2"
+  case "$val" in
+    *\"*|*$'\n'*|*$'\r'*)
+      printf 'Error: %s contains unsupported quote or newline characters.\n' "$label" >&2
+      exit 1
+      ;;
+  esac
+}
+
+validate_hcl_path "TF_DEV_OVERRIDES_DIR" "$OVERRIDES_DIR"
+validate_hcl_path "CREATED_MIRROR_TMP" "$CREATED_MIRROR_TMP"
+validate_hcl_path "TF_PLUGIN_CACHE_DIR" "$TF_PLUGIN_CACHE_DIR"
 
 TERRAFORMRC_PATH="$OVERRIDES_DIR/.terraformrc"
 (
