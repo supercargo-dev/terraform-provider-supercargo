@@ -27,10 +27,17 @@ Retrieves metadata, BigQuery physical configuration, service identities, SLA, an
 | `include_dlt_metadata` | `bool` | no | yes | no | no | Whether to append _dlt_load_id and _dlt_id STRING REQUIRED columns to generated contract schemas. Defaults to false. |
 | `ingestion_engine` | `string` | no | yes | no | no | BigQuery ingestion engine override: 'streaming' (default) or 'dlt' (maps repeated fields to JSON NULLABLE). If omitted, inferred per port from manifest and contract metadata. |
 | `inputs` | `map(object)` | no | no | yes | no | Map of compiled boundary input landing tables keyed by contract URN or port name. |
+| `inputs.*.connection_id` | `string` | no | no | yes | no | Canonical BigLake Cloud Resource connection ID (projects/<p>/locations/<l>/connections/<id>) when storage_format is 'iceberg', empty otherwise. |
+| `inputs.*.connection_location` | `string` | no | no | yes | no | GCP location of the BigLake Cloud Resource connection when storage_format is 'iceberg', empty otherwise. |
+| `inputs.*.connection_project` | `string` | no | no | yes | no | GCP project ID of the BigLake Cloud Resource connection when storage_format is 'iceberg', empty otherwise. |
+| `inputs.*.connection_short_id` | `string` | no | no | yes | no | Short ID of the BigLake Cloud Resource connection when storage_format is 'iceberg', empty otherwise. |
+| `inputs.*.iceberg_bucket` | `string` | no | no | yes | no | GCS bucket name extracted from storage_uri when storage_format is 'iceberg', empty otherwise. |
 | `inputs.*.name` | `string` | no | no | yes | no | Input port name. |
 | `inputs.*.record_name` | `string` | no | no | yes | no | Input record name. |
 | `inputs.*.schema_json` | `string` | no | no | yes | no | BigQuery physical schema JSON for base landing table with policy tags. |
 | `inputs.*.source` | `string` | no | no | yes | no | Ingress data source URI (e.g. pubsub://managed, dlt://...). |
+| `inputs.*.storage_format` | `string` | no | no | yes | no | BigQuery physical storage format ('native' or 'iceberg'). |
+| `inputs.*.storage_uri` | `string` | no | no | yes | no | Trailing-slash-normalized GCS URI (gs://<bucket>[/<prefix>]) when storage_format is 'iceberg', empty otherwise. |
 | `inputs.*.table_name` | `string` | no | no | yes | no | BigQuery landing table name in the internal dataset. |
 | `inputs.*.urn` | `string` | no | no | yes | no | Internal ingress contract URN. |
 | `internal_dataset_id` | `string` | no | no | yes | no | BigQuery dataset ID for private internal landing tables. |
@@ -39,11 +46,19 @@ Retrieves metadata, BigQuery physical configuration, service identities, SLA, an
 | `manifest_file` | `string` | no | yes | no | no | Path to the local product.yaml manifest file. |
 | `outputs` | `map(object)` | no | no | yes | no | Map of compiled output views keyed by contract URN or port name. |
 | `outputs.*.authorized_roles` | `list(string)` | no | no | yes | no | Producer-declared governance roles authorized to access this output port. |
+| `outputs.*.connection_id` | `string` | no | no | yes | no | Canonical BigLake Cloud Resource connection ID (projects/<p>/locations/<l>/connections/<id>) when storage_format is 'iceberg', empty otherwise. |
+| `outputs.*.connection_location` | `string` | no | no | yes | no | GCP location of the BigLake Cloud Resource connection when storage_format is 'iceberg', empty otherwise. |
+| `outputs.*.connection_project` | `string` | no | no | yes | no | GCP project ID of the BigLake Cloud Resource connection when storage_format is 'iceberg', empty otherwise. |
+| `outputs.*.connection_short_id` | `string` | no | no | yes | no | Short ID of the BigLake Cloud Resource connection when storage_format is 'iceberg', empty otherwise. |
 | `outputs.*.first_level_approvers` | `list(string)` | no | no | yes | no | Producer governance approver team names from ODCS roles[].firstLevelApprovers. |
+| `outputs.*.iceberg_bucket` | `string` | no | no | yes | no | GCS bucket name extracted from storage_uri when storage_format is 'iceberg', empty otherwise. |
 | `outputs.*.lens` | `string` | no | no | yes | no | Relational lens applied (e.g. replica, event_log, scd2, cdc, reidentified). |
 | `outputs.*.materialization` | `string` | no | no | yes | no | Materialization type (view or table). |
 | `outputs.*.name` | `string` | no | no | yes | no | Output port name. |
+| `outputs.*.schema_json` | `string` | no | no | yes | no | BigQuery JSON schema for direct table outputs (empty for Authorized Views). |
 | `outputs.*.sensitivity` | `string` | no | no | yes | no | Resolved maximum sensitivity tier (PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED). |
+| `outputs.*.storage_format` | `string` | no | no | yes | no | BigQuery physical storage format ('native' or 'iceberg'). |
+| `outputs.*.storage_uri` | `string` | no | no | yes | no | Trailing-slash-normalized GCS URI (gs://<bucket>[/<prefix>]) when storage_format is 'iceberg', empty otherwise. |
 | `outputs.*.urn` | `string` | no | no | yes | no | Output contract URN. |
 | `outputs.*.view_query` | `string` | no | no | yes | no | Unwrapped GoogleSQL query body for authorized view definition. |
 | `outputs.*.view_sql` | `string` | no | no | yes | no | Full GoogleSQL CREATE VIEW DDL statement. |

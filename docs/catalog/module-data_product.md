@@ -94,12 +94,15 @@ module "data_product" {
 | `gateway_audience` | `string` | `""` | no | - |
 | `hub_address` | `string` | *required* | no | The address of the Hub service |
 | `hub_oidc_audience` | `string` | `""` | no | The OIDC audience for the Hub service (Internal OIDC) |
+| `iceberg_archived_retention_days` | `number` | `30` | no | Retention period in days before archived non-current GCS object versions in managed Iceberg buckets are permanently deleted. |
 | `image` | `string` | *required* | no | The container image for The Guardian service |
 | `internal_bigquery_dataset_id` | `string` | `""` | no | The BigQuery dataset ID for private internal landing tables. Defaults to '<public_dataset_id>_internal'. |
 | `kms_address` | `string` | *required* | no | The address of the KMS (Vault) service |
 | `labels` | `map(string)` | `{}` | no | Map of RFC-1035 compliant GCP resource labels (max 64 entries) merged beneath canonical sc_* FinOps attribution labels. |
 | `lock_dir` | `string` | `""` | no | Optional explicit path to the compiled .supercargo/lock directory. If omitted, auto-discovered. |
 | `log_level` | `string` | `"info"` | no | Log level for the service |
+| `manage_iceberg_buckets` | `bool` | `true` | no | Whether Supercargo should provision and manage GCS buckets referenced by BigLake Managed Iceberg ports. |
+| `manage_iceberg_connections` | `bool` | `true` | no | Whether Supercargo should provision BigLake Cloud Resource connections and bind bucket-scoped storage IAM. |
 | `manifest_file` | `string` | *required* | no | Path to the Data Product manifest YAML/JSON file |
 | `master_key_uri` | `string` | *required* | no | The URI of the Master Key in GCP KMS |
 | `max_instances` | `number` | `3` | no | The maximum number of instances for the Gateway service |
@@ -145,6 +148,10 @@ module "data_product" {
 | `dlt_scheduler_service_account_email` | no | The email of the DLT Cloud Scheduler Service Account (null if no DLT ports declared) |
 | `gateway_service_name` | no | The name of the Gateway Cloud Run service |
 | `gateway_url` | no | The URL of the deployed Cloud Run Gateway |
+| `iceberg_bucket_names` | no | Map of Iceberg GCS bucket keys to provisioned bucket names |
+| `iceberg_connection_ids` | no | Map of BigLake Iceberg connection keys to provisioned connection resource names |
+| `iceberg_connection_service_accounts` | no | Map of BigLake Iceberg connection keys to their provisioned Cloud Resource service account emails |
+| `iceberg_table_ids` | no | Map of Iceberg BigLake input and direct output port keys to their BigQuery table IDs |
 | `input_subscription_ids` | no | Map of input port names to their Pub/Sub push subscription IDs |
 | `internal_dataset_id` | no | The dataset ID of the private internal BigQuery dataset |
 | `landing_table_ids` | no | Map of boundary input landing port names to their BigQuery table IDs |

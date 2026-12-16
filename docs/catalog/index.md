@@ -24,6 +24,7 @@ Data Product and Gateway infrastructure are declaratively compiled via `modules/
 ## Data Sources
 * [supercargo_contract](data-source-contract.md)
 * [supercargo_data_product](data-source-data-product.md)
+* [supercargo_shared_plane_products](data-source-shared-plane-products.md)
 
 ## Provider
 * [supercargo](provider.md)
@@ -44,5 +45,8 @@ Data Product and Gateway infrastructure are declaratively compiled via `modules/
 * [metadata_shovel Module](module-metadata_shovel.md)
 * [monitoring_control_plane Module](module-monitoring_control_plane.md)
 * [security_vault Module](module-security_vault.md)
+* [shared_data_plane Module](module-shared_data_plane.md)
+* [shared_domain Module](module-shared_domain.md)
+* [shared_repair_relay Module](module-shared_repair_relay.md)
 * [vault Module](module-vault.md)
 
