@@ -28,7 +28,7 @@ vet:
 
 test:
 	@bash -c 'source ./scripts/go_env.sh && go test -race ./...'
-	@if [ -x ./scripts/test_hygiene.sh ]; then TF_PLUGIN_CACHE_DIR="$(TF_PLUGIN_CACHE_DIR)" ALLOW_NETWORK="$(ALLOW_NETWORK)" MODULES_DIR="$(MODULES_DIR)" ./scripts/test_hygiene.sh; fi
+	TF_PLUGIN_CACHE_DIR="$(TF_PLUGIN_CACHE_DIR)" ALLOW_NETWORK="$(ALLOW_NETWORK)" MODULES_DIR="$(MODULES_DIR)" ./scripts/test_hygiene.sh
 
 validate:
 	TF_PLUGIN_CACHE_DIR="$(TF_PLUGIN_CACHE_DIR)" ALLOW_NETWORK="$(ALLOW_NETWORK)" MODULES_DIR="$(MODULES_DIR)" ./scripts/tf_validate.sh
