@@ -30,18 +30,20 @@ jobs:
         run: |
           git config --global url."https://${SUPERCARGO_DEV_PAT}@github.com/supercargo-dev".insteadOf "https://github.com/supercargo-dev"
 
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.5.7'
+          terraform_wrapper: false
+
       - name: Check Go format
-        run: |
-          if [ -n "$(go fmt ./...)" ]; then
-            echo "Go code is not formatted. Run 'go fmt ./...'."
-            exit 1
-          fi
+        run: make fmt-check
 
       - name: Run Go Vet
-        run: go vet ./...
+        run: make vet
 
       - name: Run Go Tests
-        run: go test -v -cover ./...
+        run: make test
 
   terraform-validate:
     name: Terraform Format & Validate
@@ -64,36 +66,29 @@ jobs:
         run: |
           git config --global url."https://${SUPERCARGO_DEV_PAT}@github.com/supercargo-dev".insteadOf "https://github.com/supercargo-dev"
 
-      - name: Build Provider Binary for Dev Overrides
-        run: |
-          mkdir -p /tmp/tf-dev-overrides
-          go build -o /tmp/tf-dev-overrides/terraform-provider-supercargo .
-          cat << 'EOF' > /tmp/tf-dev-overrides/.terraformrc
-          provider_installation {
-            dev_overrides {
-              "supercargo-dev/supercargo" = "/tmp/tf-dev-overrides"
-              "registry.terraform.io/supercargo-dev/supercargo" = "/tmp/tf-dev-overrides"
-            }
-            direct {}
-          }
-          EOF
-
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: '1.5.0' # Or latest stable
+          terraform_version: '1.5.7'
+          terraform_wrapper: false
 
-      - name: Check Terraform format
-        run: terraform fmt -check -recursive
+      - name: Cache Terraform Plugin Mirror
+        id: tf-plugin-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.terraform.d/plugin-cache
+          key: ${{ runner.os }}-tf-plugin-cache-${{ hashFiles('modules/**/*.tf', 'scripts/tf_seed_mirror.sh') }}
 
-      # In order to validate modules, we must initialize them first.
-      # Some modules may require provider configuration or credentials to fully init,
-      # but standard modules without backend configuration can usually be initialized and validated.
-      - name: Validate Terraform Modules
-        run: |
-          for dir in modules/*/; do
-            if [ -d "$dir" ]; then
-              echo "Validating module in $dir"
-              (cd "$dir" && terraform init -backend=false && TF_CLI_CONFIG_FILE=/tmp/tf-dev-overrides/.terraformrc terraform validate)
-            fi
-          done
+      - name: Seed Terraform Plugin Mirror
+        if: steps.tf-plugin-cache.outputs.cache-hit != 'true'
+        env:
+          ALLOW_NETWORK: "1"
+        run: make seed-plugin-cache
+
+      - name: Lint Go and Terraform
+        run: make lint
+
+      - name: Validate Terraform Modules Offline
+        env:
+          TF_DEV_OVERRIDES_DIR: /tmp/tf-dev-overrides
+        run: make validate
