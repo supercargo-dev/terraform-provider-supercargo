@@ -2315,6 +2315,18 @@ resource "google_pubsub_topic" "events" {
   name    = "supercargo-events${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
 }
 
+resource "google_pubsub_topic" "events_dlq" {
+  project = var.project_id
+  name    = "supercargo-events-dlq${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
+}
+
+resource "google_pubsub_topic_iam_member" "events_dlq_publisher" {
+  project = var.project_id
+  topic   = google_pubsub_topic.events_dlq.name
+  role    = "roles/pubsub.publisher"
+  member  = "serviceAccount:service-${var.project_number}@gcp-sa-pubsub.iam.gserviceaccount.com"
+}
+
 resource "google_pubsub_topic" "contract_changed" {
   project = var.project_id
   name    = "catalog-contract-changed${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
@@ -2395,6 +2407,11 @@ resource "google_pubsub_subscription" "events_push" {
     }
   }
 
+  dead_letter_policy {
+    dead_letter_topic     = google_pubsub_topic.events_dlq.id
+    max_delivery_attempts = 5
+  }
+
   retry_policy {
     minimum_backoff = "10s"
     maximum_backoff = "600s"
@@ -2406,8 +2423,29 @@ resource "google_pubsub_subscription" "events_push" {
 
   depends_on = [
     google_cloud_run_v2_service_iam_member.events_invoker_run,
-    google_service_account_iam_member.pubsub_events_invoker_token_creator
+    google_service_account_iam_member.pubsub_events_invoker_token_creator,
+    google_pubsub_topic_iam_member.events_dlq_publisher,
   ]
+}
+
+resource "google_pubsub_subscription_iam_member" "events_push_dlq_subscriber" {
+  project      = var.project_id
+  subscription = google_pubsub_subscription.events_push.name
+  role         = "roles/pubsub.subscriber"
+  member       = "serviceAccount:service-${var.project_number}@gcp-sa-pubsub.iam.gserviceaccount.com"
+}
+
+resource "google_pubsub_subscription" "events_dlq_sub" {
+  project = var.project_id
+  name    = "supercargo-events-dlq-sub${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
+  topic   = google_pubsub_topic.events_dlq.name
+
+  message_retention_duration = "604800s"
+  retain_acked_messages      = false
+
+  expiration_policy {
+    ttl = ""
+  }
 }
 
 # ----------------------------------------------------------------------------------------------------------------------

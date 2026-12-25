@@ -23,6 +23,16 @@ output "contract_deleted_topic_id" {
   value       = google_pubsub_topic.contract_deleted.id
 }
 
+output "events_dlq_topic_name" {
+  description = "The Pub/Sub dead-letter topic name for Hub alert relay events"
+  value       = google_pubsub_topic.events_dlq.name
+}
+
+output "events_dlq_subscription_name" {
+  description = "The Pub/Sub pull subscription name for inspecting Hub alert relay dead-letter messages"
+  value       = google_pubsub_subscription.events_dlq_sub.name
+}
+
 output "hub_service_account_email" {
   description = "The service account email of the Hub runtime service"
   value       = google_service_account.hub_runtime.email
