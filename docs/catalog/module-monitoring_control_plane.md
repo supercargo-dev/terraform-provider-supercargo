@@ -39,9 +39,11 @@ module "monitoring_control_plane" {
 | `alert_slack_channel` | `string` | `""` | no | Slack notification channel name (e.g. #supercargo-sre) |
 | `analytics_dashboard_max_instances` | `number` | `5` | no | Max instances configured for Analytics Dashboard Cloud Run service |
 | `analytics_dashboard_service_name` | `string` | `"analytics-dashboard"` | no | Cloud Run service name for Analytics Dashboard |
+| `analytics_job_names` | `list(string)` | `["analytics-collector", "analytics-detector"]` | no | List of Cloud Run Job names for analytics collector/detector execution failure alerts |
 | `analytics_runner_job_name` | `string` | `"analytics-runner"` | no | Cloud Run Job name for Analytics Runner |
 | `console_max_instances` | `number` | `5` | no | Max instances configured for Console Cloud Run service |
 | `console_service_name` | `string` | `"console"` | no | Cloud Run service name for Supercargo Console |
+| `control_plane_error_spike_threshold` | `number` | `10` | no | Threshold for control-plane ERROR log spike alert (>10 errors / 5m per service) |
 | `dataform_events_dlq_subscription_name` | `string` | `"dataform-events-dlq-sub"` | no | Pub/Sub pull subscription name for Dataform DLQ inspection |
 | `dataform_events_push_subscription_name` | `string` | `"hub-dataform-events-push"` | no | Pub/Sub subscription name for Dataform events push |
 | `enable_control_plane_alerts` | `bool` | `true` | no | Whether to provision Cloud Monitoring alert policies for control plane services and pipelines |
@@ -49,8 +51,10 @@ module "monitoring_control_plane" {
 | `enable_slos` | `bool` | `true` | no | Whether to provision Custom Services, SLOs, and burn-rate alert policies |
 | `enable_vault_search_hash_alerts` | `bool` | `true` | no | Whether to provision Cloud Monitoring alert policies for Vault SearchHash anomalies |
 | `environment` | `string` | `"dev"` | no | The deployment environment (dev, staging, prod) |
+| `events_dlq_subscription_name` | `string` | `""` | no | Pub/Sub pull subscription name for hub events Dead Letter Queue inspection |
 | `events_push_subscription_name` | `string` | `"hub-events-push"` | no | Pub/Sub subscription name for hub events push |
 | `firestore_database_id` | `string` | `"(default)"` | no | Firestore database ID |
+| `gateway_service_name` | `string` | `""` | no | Cloud Run service name for Gateway (optional; included in control-plane log error and OTel export monitoring when non-empty) |
 | `github_runner_job_name` | `string` | `"github-runner-job"` | no | Cloud Run Job name for GitHub Self-Hosted Runner |
 | `github_runner_webhook_max_instances` | `number` | `5` | no | Max instances configured for GitHub Runner Webhook Cloud Run service |
 | `github_runner_webhook_service_name` | `string` | `"github-runner-webhook"` | no | Cloud Run service name for GitHub Runner Webhook |
@@ -70,6 +74,7 @@ module "monitoring_control_plane" {
 | `mcp_service_name` | `string` | `"supercargo-mcp"` | no | Cloud Run service name for Supercargo MCP |
 | `monitored_batch_jobs` | `list(string)` | `null` | no | Optional explicit list of Cloud Run Job names to monitor. If null, derived from individual job name variables. |
 | `name_suffix` | `string` | `""` | no | Optional name suffix for multi-tenant or ephemeral isolation |
+| `otel_metrics_export_failure_threshold` | `number` | `3` | no | Threshold for OTel metrics export failure alert (>3 failures / 5m per service) |
 | `outbox_audit_subscription_name` | `string` | `"supercargo-audit-bq"` | no | Pub/Sub subscription name for outbox audit BigQuery sink (resolves #300) |
 | `project_id` | `string` | *required* | no | The GCP project ID where the Control Plane resources reside |
 | `region` | `string` | `"europe-west1"` | no | The GCP region where Cloud Run services and jobs are deployed |
@@ -107,13 +112,18 @@ module "monitoring_control_plane" {
 | Output | Sensitive | Description |
 | :--- | :--- | :--- |
 | `all_alert_notification_channels` | no | Aggregated list of all alert notification channels including PagerDuty (suppressed on TIER_3) |
+| `control_plane_error_logs_metric_id` | no | Resource ID of the control-plane ERROR logs metric |
+| `control_plane_error_spike_alert_id` | no | Resource ID of the control-plane ERROR log spike alert policy |
 | `dashboard_governance_id` | no | Resource ID of the Governance & Privacy Plane dashboard |
 | `dashboard_governance_url` | no | Direct GCP Console URL for the Governance & Privacy Plane dashboard |
 | `dashboard_sre_id` | no | Resource ID of the Control Plane SRE Infrastructure dashboard |
 | `dashboard_sre_url` | no | Direct GCP Console URL for the Control Plane SRE Infrastructure dashboard |
+| `events_dlq_backlog_alert_id` | no | Resource ID of the Hub Events Dead Letter Queue backlog alert policy |
 | `hub_availability_slo_id` | no | Resource ID of the Hub availability SLO |
 | `hub_custom_service_id` | no | Custom service ID for Supercargo Hub |
 | `hub_latency_slo_id` | no | Resource ID of the Hub latency SLO |
+| `otel_metrics_export_failure_alert_id` | no | Resource ID of the OTel metrics export failure alert policy |
+| `otel_metrics_export_failures_metric_id` | no | Resource ID of the OTel metrics export failures log-based metric |
 | `tier2_alert_notification_channels` | no | Aggregated list of non-paging alert notification channels (excluding PagerDuty) |
 | `unacked_message_age_threshold_seconds` | no | The active unacknowledged message age threshold in seconds derived from SLA tier |
 | `vault_availability_slo_id` | no | Resource ID of the Vault availability SLO |

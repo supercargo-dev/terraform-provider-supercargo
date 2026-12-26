@@ -44,7 +44,9 @@ module "hub" {
 | `alert_notification_channels` | `list(string)` | `[]` | no | List of existing notification channel IDs |
 | `alert_pagerduty_service_key` | `string` | (sensitive) | yes | PagerDuty service key for critical alerts |
 | `alert_slack_channel` | `string` | `""` | no | Slack notification channel name for alerts |
+| `alerts_ttl_days` | `number` | `90` | no | Retention period in days for Firestore alerts documents (0 disables TTL policy; valid range 1..3650) |
 | `audit_dataset_id` | `string` | `"supercargo_audit"` | no | The BigQuery dataset ID for storing raw and materialized audit outbox events |
+| `audit_runs_ttl_days` | `number` | `90` | no | Retention period in days for Firestore audit_runs documents (0 disables TTL policy; valid range 1..3650) |
 | `audit_table_id` | `string` | `"outbox_events"` | no | The BigQuery table ID for raw outbox events |
 | `audit_view_id` | `string` | `"outbox_events_view"` | no | The BigQuery view ID for canonical outbox events |
 | `auth_enforce` | `bool` | `true` | no | Whether to enforce OIDC authentication (Shadow Mode if false) |
@@ -74,6 +76,7 @@ module "hub" {
 | `dataplex_streaming_enabled` | `bool` | `true` | no | Whether Hub prefers Dataplex SearchLineageStreaming over regional SearchLinks fallback |
 | `enable_audit_sink` | `bool` | `true` | no | Whether to provision the BigQuery audit sink and Pub/Sub subscription for outbox events |
 | `enable_dataform_integration` | `bool` | `false` | no | Whether to provision the Dataform Cloud Logging sink and Pub/Sub push subscription |
+| `enable_firestore_ttl` | `bool` | `true` | no | Whether to provision native Firestore TTL policies on operational history collections (audit_runs, health_transitions, alerts) |
 | `enable_health_mesh` | `bool` | `true` | no | Whether to provision the Pub/Sub health events mesh, BigQuery catalog dataset, and streaming subscription |
 | `enable_job_monitoring_integration` | `bool` | `false` | no | Whether to provision the Cloud Run Job logging sink, Pub/Sub topics, and Cloud Monitoring alert integration |
 | `enable_lineage_history` | `bool` | `true` | no | Whether to provision the Pub/Sub lineage events topic, BigQuery lineage_events_history table, and streaming subscription |
@@ -97,6 +100,7 @@ module "hub" {
 | `github_app_webhook_secret_id` | `string` | `""` | no | Optional existing Secret Manager secret ID holding the GitHub App webhook HMAC secret. When empty, the module creates a managed secret placeholder. |
 | `health_events_topic` | `string` | `"supercargo-health-events"` | no | Base Pub/Sub topic name for asset health transition events |
 | `health_history_table_id` | `string` | `"asset_health_history"` | no | BigQuery table ID for asset health transition history |
+| `health_transitions_ttl_days` | `number` | `90` | no | Retention period in days for Firestore health_transitions documents (0 disables TTL policy; valid range 1..3650) |
 | `hub_image_tag` | `string` | `""` | no | The image tag for the hub service (Git SHA). Optional for local infra updates. |
 | `iam_domain` | `string` | `"example.com"` | no | The domain for IAM groups and users |
 | `image_project_id` | `string` | *required* | no | Project ID where the Artifact Registry resides |
@@ -166,6 +170,10 @@ module "hub" {
 | `field_edges_subscription_name` | no | The Pub/Sub BigQuery subscription name for column-level field edge CDC events |
 | `field_edges_table_id` | no | The BigQuery table ID for column-level field lineage edges |
 | `field_edges_topic_name` | no | The Pub/Sub topic name for column-level field edge CDC events |
+| `firestore_alerts_ttl_field_id` | no | Firestore field TTL policy resource ID for alerts.expires_at (null when disabled) |
+| `firestore_audit_runs_ttl_field_id` | no | Firestore field TTL policy resource ID for audit_runs.expires_at (null when disabled) |
+| `firestore_health_transitions_ttl_field_id` | no | Firestore field TTL policy resource ID for health_transitions.expires_at (null when disabled) |
+| `firestore_ttl_policies` | no | Configured Firestore TTL policy summary keyed by collection name |
 | `github_app_service_account_email` | no | The service account email of the Supercargo GitHub App companion service |
 | `github_app_service_name` | no | The name of the Supercargo GitHub App companion Cloud Run service |
 | `github_app_service_url` | no | The URI of the Supercargo GitHub App companion Cloud Run service |
