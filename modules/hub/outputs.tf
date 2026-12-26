@@ -310,3 +310,44 @@ output "context_set_iam_bindings" {
   value       = var.context_set_iam_bindings
 }
 
+# --- Firestore TTL Policy Outputs ---
+
+output "firestore_audit_runs_ttl_field_id" {
+  description = "Firestore field TTL policy resource ID for audit_runs.expires_at (null when disabled)"
+  value       = var.enable_firestore_ttl && var.audit_runs_ttl_days > 0 ? google_firestore_field.audit_runs_ttl[0].id : null
+}
+
+output "firestore_health_transitions_ttl_field_id" {
+  description = "Firestore field TTL policy resource ID for health_transitions.expires_at (null when disabled)"
+  value       = var.enable_firestore_ttl && var.health_transitions_ttl_days > 0 ? google_firestore_field.health_transitions_ttl[0].id : null
+}
+
+output "firestore_alerts_ttl_field_id" {
+  description = "Firestore field TTL policy resource ID for alerts.expires_at (null when disabled)"
+  value       = var.enable_firestore_ttl && var.alerts_ttl_days > 0 ? google_firestore_field.alerts_ttl[0].id : null
+}
+
+output "firestore_ttl_policies" {
+  description = "Configured Firestore TTL policy summary keyed by collection name"
+  value = {
+    audit_runs = {
+      enabled        = var.enable_firestore_ttl && var.audit_runs_ttl_days > 0
+      field          = "expires_at"
+      retention_days = var.audit_runs_ttl_days
+      field_id       = var.enable_firestore_ttl && var.audit_runs_ttl_days > 0 ? google_firestore_field.audit_runs_ttl[0].id : null
+    }
+    health_transitions = {
+      enabled        = var.enable_firestore_ttl && var.health_transitions_ttl_days > 0
+      field          = "expires_at"
+      retention_days = var.health_transitions_ttl_days
+      field_id       = var.enable_firestore_ttl && var.health_transitions_ttl_days > 0 ? google_firestore_field.health_transitions_ttl[0].id : null
+    }
+    alerts = {
+      enabled        = var.enable_firestore_ttl && var.alerts_ttl_days > 0
+      field          = "expires_at"
+      retention_days = var.alerts_ttl_days
+      field_id       = var.enable_firestore_ttl && var.alerts_ttl_days > 0 ? google_firestore_field.alerts_ttl[0].id : null
+    }
+  }
+}
+
