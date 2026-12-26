@@ -78,3 +78,28 @@ output "vault_search_hash_unauthorized_probes_alert_id" {
   value       = try(google_monitoring_alert_policy.vault_search_hash_unauthorized_probes[0].id, null)
 }
 
+output "events_dlq_backlog_alert_id" {
+  description = "Resource ID of the Hub Events Dead Letter Queue backlog alert policy"
+  value       = try(google_monitoring_alert_policy.events_dlq_backlog[0].id, null)
+}
+
+output "control_plane_error_logs_metric_id" {
+  description = "Resource ID of the control-plane ERROR logs metric"
+  value       = try(google_logging_metric.control_plane_error_logs[0].id, null)
+}
+
+output "control_plane_error_spike_alert_id" {
+  description = "Resource ID of the control-plane ERROR log spike alert policy"
+  value       = try(google_monitoring_alert_policy.control_plane_error_spike[0].id, null)
+}
+
+output "otel_metrics_export_failures_metric_id" {
+  description = "Resource ID of the OTel metrics export failures log-based metric"
+  value       = try(google_logging_metric.otel_metrics_export_failures[0].id, null)
+}
+
+output "otel_metrics_export_failure_alert_id" {
+  description = "Resource ID of the OTel metrics export failure alert policy"
+  value       = try(google_monitoring_alert_policy.otel_metrics_export_failure[0].id, null)
+}
+
