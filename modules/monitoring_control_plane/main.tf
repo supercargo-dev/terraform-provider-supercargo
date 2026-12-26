@@ -152,10 +152,24 @@ locals {
 
   events_dlq_subscription_id = var.events_dlq_subscription_name != null && var.events_dlq_subscription_name != "" ? element(split("/", var.events_dlq_subscription_name), length(split("/", var.events_dlq_subscription_name)) - 1) : ""
 
+  control_plane_error_log_services = [
+    for s in [
+      var.hub_service_name,
+      var.vault_service_name,
+      var.gateway_service_name,
+      var.shovel_service_name,
+      var.mcp_service_name,
+      var.console_service_name,
+    ] : s if s != null && s != ""
+  ]
+
+  control_plane_error_log_service_filter = join(" OR ", [for s in local.control_plane_error_log_services : "\"${s}\""])
+
   # Monitored Cloud Run Batch Jobs
   monitored_batch_jobs = var.monitored_batch_jobs != null ? toset(compact(var.monitored_batch_jobs)) : toset(compact(concat(
     [var.analytics_runner_job_name, var.github_runner_job_name],
-    var.github_sync_job_names
+    var.github_sync_job_names,
+    [for j in coalesce(var.analytics_job_names, []) : j if j != null && j != ""]
   )))
 }
 
@@ -1017,6 +1031,124 @@ resource "google_monitoring_alert_policy" "events_dlq_backlog" {
   }
 
   notification_channels = local.all_alert_notification_channels
+  alert_strategy {
+    auto_close = "604800s"
+  }
+}
+
+# --- Control Plane Error Log Spike & OTel Metrics Export Failure Alerts ---
+
+resource "google_logging_metric" "control_plane_error_logs" {
+  count   = var.enable_control_plane_alerts && length(local.control_plane_error_log_services) > 0 ? 1 : 0
+  project = var.project_id
+  name    = "supercargo_control_plane_errors${local.name_suffix_id}"
+  filter  = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=(${local.control_plane_error_log_service_filter}) AND severity>=ERROR"
+
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+    unit        = "1"
+  }
+}
+
+resource "google_monitoring_alert_policy" "control_plane_error_spike" {
+  count        = var.enable_control_plane_alerts && length(local.control_plane_error_log_services) > 0 ? 1 : 0
+  depends_on   = [google_logging_metric.control_plane_error_logs]
+  project      = var.project_id
+  display_name = "[Tier 1] [APP] Control Plane Error Log Spike${local.name_suffix_display}"
+  combiner     = "OR"
+
+  conditions {
+    display_name = "Control Plane ERROR Logs Exceed Threshold"
+    condition_threshold {
+      filter          = "resource.type = \"cloud_run_revision\" AND metric.type = \"logging.googleapis.com/user/${google_logging_metric.control_plane_error_logs[0].name}\""
+      duration        = "0s"
+      comparison      = "COMPARISON_GT"
+      threshold_value = var.control_plane_error_spike_threshold
+      trigger {
+        count = 1
+      }
+      aggregations {
+        alignment_period     = "300s"
+        per_series_aligner   = "ALIGN_DELTA"
+        cross_series_reducer = "REDUCE_SUM"
+        group_by_fields      = ["resource.label.service_name"]
+      }
+    }
+  }
+
+  documentation {
+    content   = <<-EOT
+      ## [Tier 1] Control Plane Error Log Spike
+      Error log volume exceeded ${var.control_plane_error_spike_threshold} entries in 5m across core Cloud Run services.
+
+      ### Triage CLI Command
+      ```bash
+      gcloud logging read "resource.type=cloud_run_revision AND severity>=ERROR" --limit=20 --format="table(timestamp,resource.labels.service_name,textPayload,jsonPayload.msg)"
+      ```
+    EOT
+    mime_type = "text/markdown"
+  }
+
+  notification_channels = local.all_alert_notification_channels
+  alert_strategy {
+    auto_close = "604800s"
+  }
+}
+
+resource "google_logging_metric" "otel_metrics_export_failures" {
+  count   = var.enable_control_plane_alerts && length(local.control_plane_error_log_services) > 0 ? 1 : 0
+  project = var.project_id
+  name    = "supercargo_otel_export_failures${local.name_suffix_id}"
+  filter  = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=(${local.control_plane_error_log_service_filter}) AND (textPayload=~\"failed to upload metrics\" OR jsonPayload.msg=~\"failed to upload metrics\")"
+
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+    unit        = "1"
+  }
+}
+
+resource "google_monitoring_alert_policy" "otel_metrics_export_failure" {
+  count        = var.enable_control_plane_alerts && length(local.control_plane_error_log_services) > 0 ? 1 : 0
+  depends_on   = [google_logging_metric.otel_metrics_export_failures]
+  project      = var.project_id
+  display_name = "[Tier 2] [INFRA] OTel Metrics Export Failure${local.name_suffix_display}"
+  combiner     = "OR"
+
+  conditions {
+    display_name = "OTel Metrics Export Failures Exceed Threshold"
+    condition_threshold {
+      filter          = "resource.type = \"cloud_run_revision\" AND metric.type = \"logging.googleapis.com/user/${google_logging_metric.otel_metrics_export_failures[0].name}\""
+      duration        = "0s"
+      comparison      = "COMPARISON_GT"
+      threshold_value = var.otel_metrics_export_failure_threshold
+      trigger {
+        count = 1
+      }
+      aggregations {
+        alignment_period     = "300s"
+        per_series_aligner   = "ALIGN_DELTA"
+        cross_series_reducer = "REDUCE_SUM"
+        group_by_fields      = ["resource.label.service_name"]
+      }
+    }
+  }
+
+  documentation {
+    content   = <<-EOT
+      ## [Tier 2] OTel Metrics Export Failure
+      Cloud Run services failed to upload OTel metrics more than ${var.otel_metrics_export_failure_threshold} times in 5m.
+
+      ### Triage CLI Command
+      ```bash
+      gcloud logging read "resource.type=cloud_run_revision AND (textPayload=~\"failed to upload metrics\" OR jsonPayload.msg=~\"failed to upload metrics\")" --limit=20
+      ```
+    EOT
+    mime_type = "text/markdown"
+  }
+
+  notification_channels = local.tier2_alert_notification_channels
   alert_strategy {
     auto_close = "604800s"
   }

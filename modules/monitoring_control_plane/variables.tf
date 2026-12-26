@@ -35,6 +35,12 @@ variable "vault_service_name" {
   default     = "vault"
 }
 
+variable "gateway_service_name" {
+  description = "Cloud Run service name for Gateway (optional; included in control-plane log error and OTel export monitoring when non-empty)"
+  type        = string
+  default     = ""
+}
+
 variable "shovel_service_name" {
   description = "Cloud Run service name for Metadata Shovel"
   type        = string
@@ -197,6 +203,12 @@ variable "github_sync_job_names" {
   ]
 }
 
+variable "analytics_job_names" {
+  description = "List of Cloud Run Job names for analytics collector/detector execution failure alerts"
+  type        = list(string)
+  default     = ["analytics-collector", "analytics-detector"]
+}
+
 variable "scheduler_job_names" {
   description = "List of Cloud Scheduler job names for control plane triggers"
   type        = list(string)
@@ -325,5 +337,27 @@ variable "vault_search_hash_unauthorized_probes_threshold" {
   description = "Threshold for Vault SearchHash unauthorized probes alert (>5 denied / 5m)"
   type        = number
   default     = 5
+}
+
+variable "control_plane_error_spike_threshold" {
+  description = "Threshold for control-plane ERROR log spike alert (>10 errors / 5m per service)"
+  type        = number
+  default     = 10
+  nullable    = false
+  validation {
+    condition     = var.control_plane_error_spike_threshold >= 0 && floor(var.control_plane_error_spike_threshold) == var.control_plane_error_spike_threshold
+    error_message = "The control_plane_error_spike_threshold variable must be a non-negative whole number."
+  }
+}
+
+variable "otel_metrics_export_failure_threshold" {
+  description = "Threshold for OTel metrics export failure alert (>3 failures / 5m per service)"
+  type        = number
+  default     = 3
+  nullable    = false
+  validation {
+    condition     = var.otel_metrics_export_failure_threshold >= 0 && floor(var.otel_metrics_export_failure_threshold) == var.otel_metrics_export_failure_threshold
+    error_message = "The otel_metrics_export_failure_threshold variable must be a non-negative whole number."
+  }
 }
 
