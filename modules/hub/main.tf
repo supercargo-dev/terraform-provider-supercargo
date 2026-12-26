@@ -700,6 +700,30 @@ resource "google_cloud_run_v2_service" "hub" {
         }
       }
 
+      dynamic "env" {
+        for_each = var.enable_firestore_ttl && var.audit_runs_ttl_days > 0 ? [1] : []
+        content {
+          name  = "AUDIT_RUNS_TTL_DAYS"
+          value = tostring(var.audit_runs_ttl_days)
+        }
+      }
+
+      dynamic "env" {
+        for_each = var.enable_firestore_ttl && var.health_transitions_ttl_days > 0 ? [1] : []
+        content {
+          name  = "HEALTH_TRANSITIONS_TTL_DAYS"
+          value = tostring(var.health_transitions_ttl_days)
+        }
+      }
+
+      dynamic "env" {
+        for_each = var.enable_firestore_ttl && var.alerts_ttl_days > 0 ? [1] : []
+        content {
+          name  = "ALERTS_TTL_DAYS"
+          value = tostring(var.alerts_ttl_days)
+        }
+      }
+
       env {
         name  = "LINEAGE_HISTORY_DATASET"
         value = var.enable_lineage_history ? google_bigquery_dataset.supercargo_catalog[0].dataset_id : "supercargo_catalog"
