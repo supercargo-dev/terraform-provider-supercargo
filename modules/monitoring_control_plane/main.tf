@@ -150,6 +150,8 @@ locals {
     for k, v in local.raw_core_subscriptions : k => v if v.name != null && v.name != ""
   }
 
+  events_dlq_subscription_id = var.events_dlq_subscription_name != null && var.events_dlq_subscription_name != "" ? element(split("/", var.events_dlq_subscription_name), length(split("/", var.events_dlq_subscription_name)) - 1) : ""
+
   # Monitored Cloud Run Batch Jobs
   monitored_batch_jobs = var.monitored_batch_jobs != null ? toset(compact(var.monitored_batch_jobs)) : toset(compact(concat(
     [var.analytics_runner_job_name, var.github_runner_job_name],
@@ -971,6 +973,50 @@ resource "google_monitoring_alert_policy" "vault_search_hash_unauthorized_probes
   }
 
   notification_channels = local.tier2_alert_notification_channels
+  alert_strategy {
+    auto_close = "604800s"
+  }
+}
+
+# --- Hub Events Dead Letter Queue Backlog Alert ---
+
+resource "google_monitoring_alert_policy" "events_dlq_backlog" {
+  count        = var.enable_control_plane_alerts && var.events_dlq_subscription_name != null && var.events_dlq_subscription_name != "" ? 1 : 0
+  project      = var.project_id
+  display_name = "[Tier 1] [DATA] Hub Events Dead Letter Queue Backlog${local.name_suffix_display}"
+  combiner     = "OR"
+
+  conditions {
+    display_name = "Events DLQ Undelivered Messages > 0"
+    condition_threshold {
+      filter          = "resource.type = \"pubsub_subscription\" AND resource.labels.subscription_id = \"${local.events_dlq_subscription_id}\" AND metric.type = \"pubsub.googleapis.com/subscription/num_undelivered_messages\""
+      duration        = "0s"
+      comparison      = "COMPARISON_GT"
+      threshold_value = 0
+      trigger {
+        count = 1
+      }
+      aggregations {
+        alignment_period   = "60s"
+        per_series_aligner = "ALIGN_MAX"
+      }
+    }
+  }
+
+  documentation {
+    content   = <<-EOT
+      ## [Tier 1] Hub Events Dead Letter Queue Backlog Detected
+      - **DLQ Subscription**: `${local.events_dlq_subscription_id}`
+
+      ### Triage CLI Command
+      ```bash
+      gcloud pubsub subscriptions pull ${local.events_dlq_subscription_id} --limit=5 --auto-ack=false
+      ```
+    EOT
+    mime_type = "text/markdown"
+  }
+
+  notification_channels = local.all_alert_notification_channels
   alert_strategy {
     auto_close = "604800s"
   }

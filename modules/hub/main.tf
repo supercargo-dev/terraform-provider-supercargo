@@ -3299,6 +3299,7 @@ module "monitoring" {
   outbox_audit_subscription_name         = var.enable_audit_sink ? google_pubsub_subscription.outbox_audit_bq[0].name : ""
   health_events_subscription_name        = var.enable_health_mesh ? google_pubsub_subscription.health_events_bq[0].name : ""
   events_push_subscription_name          = ""
+  events_dlq_subscription_name           = google_pubsub_subscription.events_dlq_sub.name
   dataform_events_push_subscription_name = var.enable_dataform_integration ? google_pubsub_subscription.dataform_events_push[0].name : ""
   dataform_events_dlq_subscription_name  = var.enable_dataform_integration ? google_pubsub_subscription.dataform_events_dlq_pull[0].name : ""
 

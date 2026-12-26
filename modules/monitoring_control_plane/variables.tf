@@ -153,6 +153,12 @@ variable "events_push_subscription_name" {
   default     = "hub-events-push"
 }
 
+variable "events_dlq_subscription_name" {
+  description = "Pub/Sub pull subscription name for hub events Dead Letter Queue inspection"
+  type        = string
+  default     = ""
+}
+
 variable "dataform_events_push_subscription_name" {
   description = "Pub/Sub subscription name for Dataform events push"
   type        = string

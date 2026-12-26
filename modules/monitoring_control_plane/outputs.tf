@@ -78,3 +78,8 @@ output "vault_search_hash_unauthorized_probes_alert_id" {
   value       = try(google_monitoring_alert_policy.vault_search_hash_unauthorized_probes[0].id, null)
 }
 
+output "events_dlq_backlog_alert_id" {
+  description = "Resource ID of the Hub Events Dead Letter Queue backlog alert policy"
+  value       = try(google_monitoring_alert_policy.events_dlq_backlog[0].id, null)
+}
+
