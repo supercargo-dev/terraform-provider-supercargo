@@ -97,7 +97,7 @@ func findSingleNestedBlock(t *testing.T, parent *hclsyntax.Block, blockType stri
 	return matches[0]
 }
 
-func TestMonitoringControlPlane_Slice1_EventsDLQAndHubPassThrough(t *testing.T) {
+func TestEventsDLQAndHubPassThrough(t *testing.T) {
 	t.Parallel()
 
 	t.Run("AC1_EventsDLQVariableAndAlert", func(t *testing.T) {
@@ -225,7 +225,7 @@ func TestMonitoringControlPlane_Slice1_EventsDLQAndHubPassThrough(t *testing.T) 
 	})
 }
 
-func TestMonitoringControlPlane_Slice2_Variables(t *testing.T) {
+func TestAlertVariables(t *testing.T) {
 	t.Parallel()
 	varsFile, varsBody := parseModuleHCLFile(t, "variables.tf")
 	vars := findVariableBlocks(varsBody)
@@ -278,7 +278,7 @@ func TestMonitoringControlPlane_Slice2_Variables(t *testing.T) {
 	}
 }
 
-func TestMonitoringControlPlane_Slice2_ControlPlaneErrorSpike(t *testing.T) {
+func TestErrorSpikeAlert(t *testing.T) {
 	t.Parallel()
 	mainFile, mainBody := parseModuleHCLFile(t, "main.tf")
 
@@ -363,7 +363,7 @@ func TestMonitoringControlPlane_Slice2_ControlPlaneErrorSpike(t *testing.T) {
 	}
 }
 
-func TestMonitoringControlPlane_Slice2_OTelMetricsExportFailure(t *testing.T) {
+func TestOTelExportAlert(t *testing.T) {
 	t.Parallel()
 	mainFile, mainBody := parseModuleHCLFile(t, "main.tf")
 
@@ -427,7 +427,7 @@ func TestMonitoringControlPlane_Slice2_OTelMetricsExportFailure(t *testing.T) {
 	}
 }
 
-func TestMonitoringControlPlane_Slice2_AnalyticsJobsAndOutputs(t *testing.T) {
+func TestAnalyticsJobsAndOutputs(t *testing.T) {
 	t.Parallel()
 	mainFile, mainBody := parseModuleHCLFile(t, "main.tf")
 	locals := findLocals(mainBody)
@@ -467,7 +467,7 @@ func TestMonitoringControlPlane_Slice2_AnalyticsJobsAndOutputs(t *testing.T) {
 	}
 }
 
-func TestMonitoringControlPlane_Slice2_BoundaryMatrixAndSafety(t *testing.T) {
+func TestBoundaryMatrixAndSafety(t *testing.T) {
 	t.Parallel()
 
 	t.Run("SafetyChecks", func(t *testing.T) {
