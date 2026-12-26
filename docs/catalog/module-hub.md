@@ -161,6 +161,8 @@ module "hub" {
 | `dataform_events_topic_id` | no | The Pub/Sub topic ID for Dataform workflow execution events |
 | `dataform_events_topic_name` | no | The Pub/Sub topic name for Dataform workflow execution events |
 | `deployment_project_id` | no | The deployment GCP project ID |
+| `events_dlq_subscription_name` | no | The Pub/Sub pull subscription name for inspecting Hub alert relay dead-letter messages |
+| `events_dlq_topic_name` | no | The Pub/Sub dead-letter topic name for Hub alert relay events |
 | `field_edges_subscription_name` | no | The Pub/Sub BigQuery subscription name for column-level field edge CDC events |
 | `field_edges_table_id` | no | The BigQuery table ID for column-level field lineage edges |
 | `field_edges_topic_name` | no | The Pub/Sub topic name for column-level field edge CDC events |
