@@ -222,6 +222,39 @@ resource "google_firestore_field" "mappings_dedupe_ttl" {
   depends_on = [google_firestore_database.database]
 }
 
+resource "google_firestore_field" "audit_runs_ttl" {
+  count      = var.enable_firestore_ttl && var.audit_runs_ttl_days > 0 ? 1 : 0
+  project    = var.project_id
+  collection = "audit_runs"
+  field      = "expires_at"
+
+  ttl_config {}
+
+  depends_on = [google_firestore_database.database]
+}
+
+resource "google_firestore_field" "health_transitions_ttl" {
+  count      = var.enable_firestore_ttl && var.health_transitions_ttl_days > 0 ? 1 : 0
+  project    = var.project_id
+  collection = "health_transitions"
+  field      = "expires_at"
+
+  ttl_config {}
+
+  depends_on = [google_firestore_database.database]
+}
+
+resource "google_firestore_field" "alerts_ttl" {
+  count      = var.enable_firestore_ttl && var.alerts_ttl_days > 0 ? 1 : 0
+  project    = var.project_id
+  collection = "alerts"
+  field      = "expires_at"
+
+  ttl_config {}
+
+  depends_on = [google_firestore_database.database]
+}
+
 resource "google_firestore_index" "dataplex_cache_index" {
   project    = var.project_id
   collection = "dataplex_cache"

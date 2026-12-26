@@ -603,4 +603,49 @@ variable "sla_tier" {
   }
 }
 
+# --- Firestore TTL Policy Variables ---
+
+variable "enable_firestore_ttl" {
+  description = "Whether to provision native Firestore TTL policies on operational history collections (audit_runs, health_transitions, alerts)"
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "audit_runs_ttl_days" {
+  description = "Retention period in days for Firestore audit_runs documents (0 disables TTL policy; valid range 1..3650)"
+  type        = number
+  default     = 90
+  nullable    = false
+
+  validation {
+    condition     = var.audit_runs_ttl_days == 0 || (var.audit_runs_ttl_days >= 1 && var.audit_runs_ttl_days <= 3650 && floor(var.audit_runs_ttl_days) == var.audit_runs_ttl_days)
+    error_message = "audit_runs_ttl_days must be 0 (disabled) or a whole number between 1 and 3650 days."
+  }
+}
+
+variable "health_transitions_ttl_days" {
+  description = "Retention period in days for Firestore health_transitions documents (0 disables TTL policy; valid range 1..3650)"
+  type        = number
+  default     = 90
+  nullable    = false
+
+  validation {
+    condition     = var.health_transitions_ttl_days == 0 || (var.health_transitions_ttl_days >= 1 && var.health_transitions_ttl_days <= 3650 && floor(var.health_transitions_ttl_days) == var.health_transitions_ttl_days)
+    error_message = "health_transitions_ttl_days must be 0 (disabled) or a whole number between 1 and 3650 days."
+  }
+}
+
+variable "alerts_ttl_days" {
+  description = "Retention period in days for Firestore alerts documents (0 disables TTL policy; valid range 1..3650)"
+  type        = number
+  default     = 90
+  nullable    = false
+
+  validation {
+    condition     = var.alerts_ttl_days == 0 || (var.alerts_ttl_days >= 1 && var.alerts_ttl_days <= 3650 && floor(var.alerts_ttl_days) == var.alerts_ttl_days)
+    error_message = "alerts_ttl_days must be 0 (disabled) or a whole number between 1 and 3650 days."
+  }
+}
+
 
