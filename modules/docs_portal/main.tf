@@ -4,10 +4,10 @@ locals {
   ]) : toset([])
 
   # Plan-time deterministic service account ID derivation (6-30 chars, ^[a-z][a-z0-9-]{4,28}[a-z0-9]$)
-  sa_slug_raw        = trim(regexreplace(replace(lower(var.service_name), "/[^a-z0-9-]/", "-"), "-+", "-"), "-")
+  sa_slug_raw        = trim(replace(replace(lower(var.service_name), "/[^a-z0-9-]/", "-"), "/-+/", "-"), "-")
   sa_slug_prefixed   = local.sa_slug_raw == "" ? "docs-portal-sa" : (can(regex("^[a-z]", local.sa_slug_raw)) ? local.sa_slug_raw : "docs-${local.sa_slug_raw}")
   sa_candidate       = length(local.sa_slug_prefixed) >= 6 ? local.sa_slug_prefixed : "${local.sa_slug_prefixed}-docs-sa"
-  sa_derived_id      = length(local.sa_candidate) <= 30 ? local.sa_candidate : "${regexreplace(substr(local.sa_candidate, 0, 23), "-+$", "")}-${substr(md5(var.service_name), 0, 6)}"
+  sa_derived_id      = length(local.sa_candidate) <= 30 ? local.sa_candidate : "${replace(substr(local.sa_candidate, 0, 23), "/-+$/", "")}-${substr(md5(var.service_name), 0, 6)}"
   service_account_id = var.service_account_id != "" ? var.service_account_id : local.sa_derived_id
 }
 

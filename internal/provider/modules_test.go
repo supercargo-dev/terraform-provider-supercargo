@@ -4422,11 +4422,13 @@ func TestModules_DocsPortal(t *testing.T) {
 			combinedLocals.WriteString("\n")
 		}
 		localsText := combinedLocals.String()
+		assert.NotContains(t, localsText, "regexreplace", "docs_portal locals must use valid Terraform replace() instead of nonexistent regexreplace()")
+		assert.Contains(t, localsText, `"/-+/"`)
 		assert.Contains(t, localsText, "md5(var.service_name)")
 		assert.Contains(t, localsText, "23")
 		assert.Contains(t, localsText, "6")
 		assert.Contains(t, localsText, "<= 30")
-		assert.Contains(t, localsText, `"-+$"`)
+		assert.Contains(t, localsText, `"/-+$/"`)
 
 		var saBlock *hclsyntax.Block
 		for _, block := range mainBody.Blocks {
