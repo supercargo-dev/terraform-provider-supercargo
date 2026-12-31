@@ -2,10 +2,24 @@ locals {
   normalized_licensed_domains = var.iap_enabled ? toset([
     for d in var.licensed_domains : startswith(d, "domain:") ? d : "domain:${d}"
   ]) : toset([])
+
+  # Plan-time deterministic service account ID derivation (6-30 chars, ^[a-z][a-z0-9-]{4,28}[a-z0-9]$)
+  sa_slug_raw        = trim(regexreplace(replace(lower(var.service_name), "/[^a-z0-9-]/", "-"), "-+", "-"), "-")
+  sa_slug_prefixed   = local.sa_slug_raw == "" ? "docs-portal-sa" : (can(regex("^[a-z]", local.sa_slug_raw)) ? local.sa_slug_raw : "docs-${local.sa_slug_raw}")
+  sa_candidate       = length(local.sa_slug_prefixed) >= 6 ? local.sa_slug_prefixed : "${local.sa_slug_prefixed}-docs-sa"
+  sa_derived_id      = length(local.sa_candidate) <= 30 ? local.sa_candidate : "${regexreplace(substr(local.sa_candidate, 0, 23), "-+$", "")}-${substr(md5(var.service_name), 0, 6)}"
+  service_account_id = var.service_account_id != "" ? var.service_account_id : local.sa_derived_id
 }
 
 data "google_project" "project" {
   project_id = var.project_id
+}
+
+resource "google_service_account" "docs_portal" {
+  project      = var.project_id
+  account_id   = local.service_account_id
+  display_name = "Supercargo Docs Portal (${var.service_name})"
+  description  = "Dedicated least-privilege runtime service account for the ${var.service_name} Cloud Run v2 service."
 }
 
 resource "google_cloud_run_v2_service" "docs_portal" {
@@ -19,7 +33,16 @@ resource "google_cloud_run_v2_service" "docs_portal" {
 
   deletion_protection = false
 
+  scaling {
+    min_instance_count = 0
+    max_instance_count = var.max_instances
+  }
+
+  depends_on = [google_service_account.docs_portal]
+
   template {
+    service_account = google_service_account.docs_portal.email
+
     scaling {
       min_instance_count = 0
       max_instance_count = var.max_instances

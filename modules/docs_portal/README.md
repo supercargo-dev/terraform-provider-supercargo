@@ -5,10 +5,12 @@ Turnkey, zero-idle-cost Terraform module provisioning an autonomous Google Cloud
 ## Architecture
 
 This module provisions:
-- **Cloud Run v2 Service (`google_cloud_run_v2_service.docs_portal`)**: Runs the containerized documentation server with true scale-to-zero.
+- **Dedicated Least-Privilege Service Account (`google_service_account.docs_portal`)**: Runs the Cloud Run v2 service under a dedicated runtime identity with zero project-, folder-, org-, or SA-level IAM role bindings instead of the default Compute Engine service account.
+- **Cloud Run v2 Service (`google_cloud_run_v2_service.docs_portal`)**: Runs the containerized documentation server with true scale-to-zero (`min_instance_count = 0`, `max_instance_count = var.max_instances` enforced at both service-level `scaling` and `template.scaling`).
   - `ingress = "INGRESS_TRAFFIC_ALL"`: Direct Google Edge ingress.
   - `launch_stage = "BETA"`: Direct IAP support on Cloud Run.
   - `iap_enabled = var.iap_enabled`: Direct Google IAP authentication enforced at Google Edge frontends before requests invoke the container.
+  - `template.service_account = google_service_account.docs_portal.email`: Explicit dedicated runtime service account binding (`depends_on = [google_service_account.docs_portal]`).
   - Resource allocation: 256Mi memory, 1 CPU by default.
   - Health checking: Dedicated `startup_probe` and `liveness_probe` querying `GET /healthz` on port 8080.
   - Lifecycle: Ignores changes to container image and client version to decouple CI/CD container delivery from infrastructure management.
@@ -58,6 +60,8 @@ module "docs_portal" {
 | `domain_name` | The fully qualified custom domain name (leave empty to use Cloud Run default URI) | `string` | `""` | no |
 | `licensed_domains` | List of corporate domains authorized to access via IAP | `list(string)` | `[]` | no |
 | `iap_enabled` | Whether to enable Identity-Aware Proxy (IAP) directly on Cloud Run | `bool` | `true` | no |
+| `service_account_id` | Optional custom service account ID (6-30 chars). Leave empty to derive deterministically from `service_name` | `string` | `""` | no |
+| `max_instances` | Maximum number of instances for the Docs Portal Cloud Run service (applied to top-level `scaling` and `template.scaling`) | `number` | `3` | no |
 
 ## Outputs
 
@@ -66,3 +70,4 @@ module "docs_portal" {
 | `service_url` | The authoritative HTTPS URL for the docs portal |
 | `cloud_run_uri` | The default `*.run.app` URI generated for the Cloud Run service |
 | `domain_mapping_dns_records` | DNS resource records required by DNS registrar for custom domain |
+| `service_account_email` | The email of the dedicated least-privilege service account used by the docs portal Cloud Run service |

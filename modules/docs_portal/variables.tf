@@ -51,6 +51,17 @@ variable "iap_client_secret" {
   default     = ""
 }
 
+variable "service_account_id" {
+  description = "Optional custom service account ID (6-30 chars, lowercase letters, digits, hyphens). Leave empty to derive deterministically from service_name."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.service_account_id == "" || can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", var.service_account_id))
+    error_message = "service_account_id must be empty or 6-30 characters matching ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ (start with a lowercase letter, contain only lowercase letters, digits, or hyphens, and end with a lowercase letter or digit). Leave empty to derive deterministically from service_name."
+  }
+}
+
 variable "max_instances" {
   description = "The maximum number of instances for the Docs Portal service"
   type        = number
