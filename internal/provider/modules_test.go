@@ -4281,6 +4281,13 @@ func TestModules_DocsPortal(t *testing.T) {
 					`resource_records`,
 				},
 			},
+			{
+				name: "service_account_email output",
+				snippets: []string{
+					`output "service_account_email"`,
+					`google_service_account.docs_portal.email`,
+				},
+			},
 		}
 
 		for _, tc := range tests {
@@ -4306,6 +4313,325 @@ func TestModules_DocsPortal(t *testing.T) {
 		assert.Contains(t, content, "docs_portal")
 		assert.Contains(t, content, "Cloud Run")
 		assert.Contains(t, content, "Identity-Aware Proxy")
+		assert.Contains(t, content, "google_service_account.docs_portal")
+		assert.Contains(t, content, "service_account_id")
+		assert.Contains(t, content, "service_account_email")
+		assert.Contains(t, content, "max_instances")
+		assert.Contains(t, content, "scaling")
+	})
+
+	t.Run("AST_DedicatedServiceAccountAndValidation", func(t *testing.T) {
+		parser := hclparse.NewParser()
+		varFile, varBody := parseHCLFileAST(t, parser, filepath.Join(moduleDir, "variables.tf"))
+
+		vars := make(map[string]*hclsyntax.Block)
+		for _, block := range varBody.Blocks {
+			if block.Type == "variable" && len(block.Labels) == 1 {
+				vars[block.Labels[0]] = block
+			}
+		}
+
+		// Verify variable "max_instances" stays untouched without validation block before default = 3.
+		maxInstBlock, ok := vars["max_instances"]
+		require.True(t, ok, "variable max_instances must exist in variables.tf")
+		assert.Equal(t, "number", getExprSource(varFile, maxInstBlock.Body.Attributes["type"].Expr))
+		assert.Equal(t, "3", getExprSource(varFile, maxInstBlock.Body.Attributes["default"].Expr))
+		for _, child := range maxInstBlock.Body.Blocks {
+			assert.NotEqual(t, "validation", child.Type, "variable max_instances must not add validation block before default = 3")
+		}
+
+		// Verify variable "service_account_id" type, default, and validation regex.
+		saVarBlock, ok := vars["service_account_id"]
+		require.True(t, ok, "variable service_account_id must exist in variables.tf")
+		require.Contains(t, saVarBlock.Body.Attributes, "type")
+		require.Contains(t, saVarBlock.Body.Attributes, "default")
+		assert.Equal(t, "string", getExprSource(varFile, saVarBlock.Body.Attributes["type"].Expr))
+		assert.Equal(t, `""`, getExprSource(varFile, saVarBlock.Body.Attributes["default"].Expr))
+
+		var valBlock *hclsyntax.Block
+		for _, child := range saVarBlock.Body.Blocks {
+			if child.Type == "validation" {
+				valBlock = child
+				break
+			}
+		}
+		require.NotNil(t, valBlock, "variable service_account_id must define a validation block")
+		condAttr, hasCond := valBlock.Body.Attributes["condition"]
+		require.True(t, hasCond, "service_account_id validation must define condition")
+		errMsgAttr, hasErrMsg := valBlock.Body.Attributes["error_message"]
+		require.True(t, hasErrMsg, "service_account_id validation must define error_message")
+
+		condSrc := getExprSource(varFile, condAttr.Expr)
+		assert.Contains(t, condSrc, `var.service_account_id == ""`)
+		errMsgSrc := getExprSource(varFile, errMsgAttr.Expr)
+		assert.Contains(t, errMsgSrc, "6-30")
+		assert.Contains(t, errMsgSrc, "service_name")
+
+		regexLitMatch := regexp.MustCompile(`regex\("([^"]+)"`).FindStringSubmatch(condSrc)
+		require.Len(t, regexLitMatch, 2, "must extract validation regex from condition AST: %s", condSrc)
+		saRegex, err := regexp.Compile(regexLitMatch[1])
+		require.NoError(t, err, "extracted service_account_id validation regex must compile")
+
+		validateSA := func(val string) bool {
+			return val == "" || saRegex.MatchString(val)
+		}
+
+		validationCases := []struct {
+			name    string
+			input   string
+			isValid bool
+		}{
+			{name: "empty_default", input: "", isValid: true},
+			{name: "valid_custom_sa", input: "custom-docs-sa", isValid: true},
+			{name: "valid_min_6_chars", input: "docs-1", isValid: true},
+			{name: "valid_max_30_chars", input: "a" + strings.Repeat("b", 28) + "c", isValid: true},
+			{name: "invalid_too_short", input: "bad", isValid: false},
+			{name: "invalid_leading_digit", input: "1invalid", isValid: false},
+			{name: "invalid_uppercase", input: "UPPERCASE", isValid: false},
+			{name: "invalid_trailing_hyphen", input: "trailing-", isValid: false},
+			{name: "invalid_leading_hyphen", input: "-leading", isValid: false},
+			{name: "invalid_underscore", input: "under_score", isValid: false},
+			{name: "invalid_too_long_31_chars", input: "a" + strings.Repeat("b", 30), isValid: false},
+		}
+		for _, tc := range validationCases {
+			tc := tc
+			t.Run("ValidationMatrix/"+tc.name, func(t *testing.T) {
+				assert.Equal(t, tc.isValid, validateSA(tc.input), "validation mismatch for %q", tc.input)
+			})
+		}
+
+		// Verify main.tf locals truncation pipeline and google_service_account.docs_portal AST.
+		mainFile, mainBody := parseHCLFileAST(t, parser, filepath.Join(moduleDir, "main.tf"))
+
+		localsSrc := make(map[string]string)
+		for _, block := range mainBody.Blocks {
+			if block.Type == "locals" {
+				for k, attr := range block.Body.Attributes {
+					localsSrc[k] = getExprSource(mainFile, attr.Expr)
+				}
+			}
+		}
+		require.Contains(t, localsSrc, "service_account_id", "locals must define service_account_id")
+		assert.Contains(t, localsSrc["service_account_id"], "var.service_account_id")
+
+		combinedLocals := strings.Builder{}
+		for k, expr := range localsSrc {
+			combinedLocals.WriteString(k)
+			combinedLocals.WriteString(" = ")
+			combinedLocals.WriteString(expr)
+			combinedLocals.WriteString("\n")
+		}
+		localsText := combinedLocals.String()
+		assert.Contains(t, localsText, "md5(var.service_name)")
+		assert.Contains(t, localsText, "23")
+		assert.Contains(t, localsText, "6")
+		assert.Contains(t, localsText, "<= 30")
+		assert.Contains(t, localsText, `"-+$"`)
+
+		var saBlock *hclsyntax.Block
+		for _, block := range mainBody.Blocks {
+			if block.Type == "resource" && len(block.Labels) == 2 &&
+				block.Labels[0] == "google_service_account" && block.Labels[1] == "docs_portal" {
+				saBlock = block
+				break
+			}
+		}
+		require.NotNil(t, saBlock, "resource google_service_account.docs_portal must exist in main.tf")
+		require.Contains(t, saBlock.Body.Attributes, "project")
+		require.Contains(t, saBlock.Body.Attributes, "account_id")
+		require.Contains(t, saBlock.Body.Attributes, "display_name")
+		require.Contains(t, saBlock.Body.Attributes, "description")
+		assert.Equal(t, "var.project_id", getExprSource(mainFile, saBlock.Body.Attributes["project"].Expr))
+		assert.Equal(t, "local.service_account_id", getExprSource(mainFile, saBlock.Body.Attributes["account_id"].Expr))
+		assert.NotEmpty(t, getExprSource(mainFile, saBlock.Body.Attributes["display_name"].Expr))
+		assert.NotEmpty(t, getExprSource(mainFile, saBlock.Body.Attributes["description"].Expr))
+
+		// Verify canonical deterministic derivation matrix against AST-extracted validation regex.
+		nonSlugRe := regexp.MustCompile(`[^a-z0-9-]+`)
+		multiHyphenRe := regexp.MustCompile(`-+`)
+		trailingHyphenRe := regexp.MustCompile(`-+$`)
+		startsLetterRe := regexp.MustCompile(`^[a-z]`)
+		deriveAccountID := func(serviceName, overrideID string) string {
+			if overrideID != "" {
+				return overrideID
+			}
+			slug := nonSlugRe.ReplaceAllString(strings.ToLower(serviceName), "-")
+			slug = multiHyphenRe.ReplaceAllString(slug, "-")
+			slug = strings.Trim(slug, "-")
+			if slug == "" {
+				slug = "docs-portal-sa"
+			} else if !startsLetterRe.MatchString(slug) {
+				slug = "docs-" + slug
+			}
+			if len(slug) < 6 {
+				slug += "-docs-sa"
+			}
+			if len(slug) <= 30 {
+				return slug
+			}
+			prefix := trailingHyphenRe.ReplaceAllString(slug[:23], "")
+			hashBytes := md5.Sum([]byte(serviceName))
+			return fmt.Sprintf("%s-%x", prefix, hashBytes[:3])
+		}
+
+		derivationCases := []struct {
+			name        string
+			serviceName string
+			overrideID  string
+			wantExact   string
+		}{
+			{name: "default_service_name", serviceName: "docs-portal", wantExact: "docs-portal"},
+			{name: "short_service_name", serviceName: "doc", wantExact: "doc-docs-sa"},
+			{name: "digit_leading_single_char", serviceName: "1", wantExact: "docs-1"},
+			{name: "punctuation_only", serviceName: "___---___", wantExact: "docs-portal-sa"},
+			{name: "empty_service_name", serviceName: "", wantExact: "docs-portal-sa"},
+			{name: "uppercase_and_underscores", serviceName: "Docs_Portal_EU!", wantExact: "docs-portal-eu"},
+			{name: "over_30_chars", serviceName: "supercargo-enterprise-docs-portal-production-eu"},
+			{name: "hyphen_at_char_23_boundary", serviceName: "a" + strings.Repeat("b", 21) + "-very-long"},
+			{name: "multi_hyphen_collapsed", serviceName: "a" + strings.Repeat("-", 25) + "very-long", wantExact: "a-very-long"},
+			{name: "explicit_override", serviceName: "ignored-name", overrideID: "custom-docs-sa", wantExact: "custom-docs-sa"},
+		}
+		for _, tc := range derivationCases {
+			tc := tc
+			t.Run("DerivationMatrix/"+tc.name, func(t *testing.T) {
+				got := deriveAccountID(tc.serviceName, tc.overrideID)
+				assert.GreaterOrEqual(t, len(got), 6, "derived account_id %q must be >= 6 chars", got)
+				assert.LessOrEqual(t, len(got), 30, "derived account_id %q must be <= 30 chars", got)
+				assert.True(t, saRegex.MatchString(got), "derived account_id %q must satisfy AST validation regex", got)
+				assert.NotContains(t, got, "--", "derived account_id %q must not contain double hyphens", got)
+				if tc.wantExact != "" {
+					assert.Equal(t, tc.wantExact, got)
+				}
+			})
+		}
+
+		// Verify outputs.tf AST for service_account_email.
+		outFile, outBody := parseHCLFileAST(t, parser, filepath.Join(moduleDir, "outputs.tf"))
+		var saOutBlock *hclsyntax.Block
+		for _, block := range outBody.Blocks {
+			if block.Type == "output" && len(block.Labels) == 1 && block.Labels[0] == "service_account_email" {
+				saOutBlock = block
+				break
+			}
+		}
+		require.NotNil(t, saOutBlock, "output service_account_email must exist in outputs.tf")
+		require.Contains(t, saOutBlock.Body.Attributes, "value")
+		require.Contains(t, saOutBlock.Body.Attributes, "description")
+		assert.Equal(t, "google_service_account.docs_portal.email", getExprSource(outFile, saOutBlock.Body.Attributes["value"].Expr))
+	})
+
+	t.Run("AST_CloudRunV2ServiceDualScalingAndSAWiring", func(t *testing.T) {
+		parser := hclparse.NewParser()
+		mainFile, mainBody := parseHCLFileAST(t, parser, filepath.Join(moduleDir, "main.tf"))
+
+		var svcBlock *hclsyntax.Block
+		for _, block := range mainBody.Blocks {
+			if block.Type == "resource" && len(block.Labels) == 2 &&
+				block.Labels[0] == "google_cloud_run_v2_service" && block.Labels[1] == "docs_portal" {
+				svcBlock = block
+				break
+			}
+		}
+		require.NotNil(t, svcBlock, "resource google_cloud_run_v2_service.docs_portal must exist")
+
+		require.Contains(t, svcBlock.Body.Attributes, "depends_on", "docs_portal service must declare depends_on")
+		assert.Contains(t, getExprSource(mainFile, svcBlock.Body.Attributes["depends_on"].Expr), "google_service_account.docs_portal")
+		assert.Equal(t, "false", getExprSource(mainFile, svcBlock.Body.Attributes["deletion_protection"].Expr))
+		assert.Equal(t, "var.iap_enabled", getExprSource(mainFile, svcBlock.Body.Attributes["iap_enabled"].Expr))
+
+		var topScalingBlocks []*hclsyntax.Block
+		var templateBlocks []*hclsyntax.Block
+		var trafficBlocks []*hclsyntax.Block
+		for _, child := range svcBlock.Body.Blocks {
+			switch child.Type {
+			case "scaling":
+				topScalingBlocks = append(topScalingBlocks, child)
+			case "template":
+				templateBlocks = append(templateBlocks, child)
+			case "traffic":
+				trafficBlocks = append(trafficBlocks, child)
+			}
+		}
+
+		require.Len(t, topScalingBlocks, 1, "docs_portal must define exactly one direct top-level scaling block")
+		assert.Equal(t, "0", getExprSource(mainFile, topScalingBlocks[0].Body.Attributes["min_instance_count"].Expr))
+		assert.Equal(t, "var.max_instances", getExprSource(mainFile, topScalingBlocks[0].Body.Attributes["max_instance_count"].Expr))
+
+		require.Len(t, templateBlocks, 1, "docs_portal must define exactly one template block")
+		tpl := templateBlocks[0]
+		require.Contains(t, tpl.Body.Attributes, "service_account", "template block must bind service_account")
+		assert.Equal(t, "google_service_account.docs_portal.email", getExprSource(mainFile, tpl.Body.Attributes["service_account"].Expr))
+
+		var tplScalingBlocks []*hclsyntax.Block
+		var containerBlocks []*hclsyntax.Block
+		for _, child := range tpl.Body.Blocks {
+			switch child.Type {
+			case "scaling":
+				tplScalingBlocks = append(tplScalingBlocks, child)
+			case "containers":
+				containerBlocks = append(containerBlocks, child)
+			}
+		}
+		require.Len(t, tplScalingBlocks, 1, "template block must define nested scaling block")
+		assert.Equal(t, "0", getExprSource(mainFile, tplScalingBlocks[0].Body.Attributes["min_instance_count"].Expr))
+		assert.Equal(t, "var.max_instances", getExprSource(mainFile, tplScalingBlocks[0].Body.Attributes["max_instance_count"].Expr))
+
+		require.Len(t, containerBlocks, 1)
+		var resBlocks []*hclsyntax.Block
+		for _, child := range containerBlocks[0].Body.Blocks {
+			if child.Type == "resources" {
+				resBlocks = append(resBlocks, child)
+			}
+		}
+		require.Len(t, resBlocks, 1)
+		assert.Equal(t, "true", getExprSource(mainFile, resBlocks[0].Body.Attributes["cpu_idle"].Expr))
+
+		require.Len(t, trafficBlocks, 1)
+		assert.Equal(t, `"TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"`, getExprSource(mainFile, trafficBlocks[0].Body.Attributes["type"].Expr))
+		assert.Equal(t, "100", getExprSource(mainFile, trafficBlocks[0].Body.Attributes["percent"].Expr))
+	})
+
+	t.Run("AST_LeastPrivilegeIAMInvariant", func(t *testing.T) {
+		parser := hclparse.NewParser()
+		mainPath := filepath.Join(moduleDir, "main.tf")
+		mainFile, mainBody := parseHCLFileAST(t, parser, mainPath)
+
+		mainBytes, err := os.ReadFile(mainPath)
+		require.NoError(t, err)
+		assert.NotContains(t, string(mainBytes), "-compute@developer.gserviceaccount.com", "docs_portal must never reference default Compute Engine SA")
+
+		forbiddenPrefixes := []string{
+			"google_project_iam_",
+			"google_organization_iam_",
+			"google_folder_iam_",
+			"google_service_account_iam_",
+		}
+		forbiddenRoles := []string{
+			"roles/owner",
+			"roles/editor",
+			"roles/iam.serviceAccountTokenCreator",
+			"roles/iam.serviceAccountKeyAdmin",
+		}
+
+		for _, block := range mainBody.Blocks {
+			if block.Type != "resource" || len(block.Labels) < 2 {
+				continue
+			}
+			resType := block.Labels[0]
+			resName := block.Labels[1]
+
+			assert.NotEqual(t, "google_service_account_key", resType, "docs_portal must not create SA keys (%s.%s)", resType, resName)
+			for _, prefix := range forbiddenPrefixes {
+				assert.False(t, strings.HasPrefix(resType, prefix), "docs_portal must not grant broad IAM resource %s.%s", resType, resName)
+			}
+
+			if roleAttr, hasRole := block.Body.Attributes["role"]; hasRole {
+				roleSrc := getExprSource(mainFile, roleAttr.Expr)
+				for _, forbiddenRole := range forbiddenRoles {
+					assert.NotContains(t, roleSrc, forbiddenRole, "resource %s.%s must not grant broad role %s", resType, resName, forbiddenRole)
+				}
+			}
+		}
 	})
 }
 
