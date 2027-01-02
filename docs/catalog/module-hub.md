@@ -15,9 +15,10 @@ Terraform module for deploying and configuring `hub`.
 ```mermaid
 flowchart TD
     CLI["Supercargo CLI (sc)"] -->|Register Manifest & Contract| Hub["Hub Service (Cloud Run)"]
-    Console["Web Console"] -->|Connect-RPC| Hub
+    MCP["Supercargo MCP"] -->|Connect-RPC| Hub
+    MCP -.->|Opt-in JobUser / Dataset Viewer| BigQuery[("BigQuery Audit Sink")]
     Hub -->|Store Entities| Firestore[("Cloud Firestore")]
-    Hub -->|Audit Events| BigQuery[("BigQuery Audit Sink")]
+    Hub -->|Audit Events| BigQuery
 ```
 
 ## Golden Path Usage
@@ -55,14 +56,6 @@ module "hub" {
 | `bigquery_deletion_protection` | `bool` | `true` | no | Whether to enable deletion protection on BigQuery datasets and tables |
 | `bigquery_location` | `string` | `""` | no | The BigQuery dataset location (defaults to region if empty) |
 | `catalog_dataset_id` | `string` | `"supercargo_catalog"` | no | BigQuery dataset ID for asset catalog and health history |
-| `console_allowed_invokers` | `list(string)` | `[]` | no | List of IAM members authorized to invoke the Console companion service |
-| `console_enabled` | `bool` | `false` | no | Whether to deploy the Supercargo Console companion Cloud Run service |
-| `console_iap_allowed_members` | `list(string)` | `[]` | no | List of IAM members (e.g. domain:..., user:..., group:...) granted roles/iap.httpsResourceAccessor on the Console companion service when Direct IAP is enabled |
-| `console_iap_audience` | `string` | `""` | no | Expected IAP JWT audience for the Console companion service (defaults to /projects/<project_number>/locations/<region>/services/console[-<name_suffix>] when Direct IAP is enabled) |
-| `console_iap_enabled` | `bool` | `false` | no | Whether to enable Direct IAP for the Console companion service |
-| `console_image_tag` | `string` | `""` | no | The image tag for the supercargo-console service (Git SHA). Optional for local infra updates. |
-| `console_max_instances` | `number` | `3` | no | The maximum number of instances for the Console companion service |
-| `console_telemetry_identity_salt` | `string` | `""` | no | Identity salt for console operational telemetry hashing (defaults to project/environment scoped salt when empty) |
 | `context_set_adopted_ids` | `map(string)` | `{}` | no | Map of Data Product URN/slug to pre-existing Dataplex Context Set ID or resource name (wired to CONTEXT_SET_ADOPTED_IDS as JSON) |
 | `context_set_iam_bindings` | `map(object({ location = optional(string, "global") admins = optional(list(string), []) viewers = optional(list(string), []) }))` | `{}` | no | Declarative Dataplex Context Set EntryGroup IAM bindings keyed by Context Set EntryGroup ID |
 | `context_set_iam_sync_enabled` | `bool` | `true` | no | Whether Hub reconciles Policy v3 conditional Content IAM bindings on Context Sets |
@@ -118,6 +111,8 @@ module "hub" {
 | `lineage_keepalive_ttl` | `string` | `"600h"` | no | Duration threshold after which active custom lineage links are refreshed by the keep-alive worker |
 | `max_instances` | `number` | `3` | no | The maximum number of instances for the Hub service |
 | `mcp_allowed_invokers` | `list(string)` | `[]` | no | List of IAM members authorized to invoke the MCP companion service (e.g. serviceAccount:..., group:...) |
+| `mcp_bigquery_enabled` | `bool` | `false` | no | Whether to grant opt-in least-privilege BigQuery IAM (roles/bigquery.jobUser on var.project_id and dataset-scoped roles/bigquery.dataViewer on var.mcp_bigquery_viewer_datasets) to supercargo-mcp-sa when mcp_enabled is true |
+| `mcp_bigquery_viewer_datasets` | `list(string)` | `[]` | no | BigQuery dataset IDs within var.project_id granted dataset-scoped roles/bigquery.dataViewer for supercargo-mcp when mcp_bigquery_enabled is true |
 | `mcp_enabled` | `bool` | `false` | no | Whether to deploy the Supercargo MCP companion Cloud Run service |
 | `mcp_image_tag` | `string` | `""` | no | The image tag for the supercargo-mcp service (Git SHA). Optional for local infra updates. |
 | `mcp_max_instances` | `number` | `3` | no | The maximum number of instances for the MCP companion service |
@@ -150,9 +145,6 @@ module "hub" {
 | `audit_table_id` | no | The BigQuery raw table ID for outbox audit events |
 | `audit_view_id` | no | The BigQuery view ID for canonical outbox audit events |
 | `catalog_dataset_id` | no | The BigQuery dataset ID for asset catalog and health history |
-| `console_service_account_email` | no | The service account email of the Supercargo Console companion service |
-| `console_service_name` | no | The name of the Supercargo Console companion Cloud Run service |
-| `console_service_url` | no | The URI of the Supercargo Console companion Cloud Run service |
 | `context_set_adopted_ids` | no | Configured map of Data Product URN/slug to adopted Dataplex Context Set IDs |
 | `context_set_iam_bindings` | no | Configured declarative Dataplex Context Set EntryGroup IAM bindings |
 | `contract_changed_topic_id` | no | Pub/Sub topic ID for contract changed events |
@@ -196,6 +188,8 @@ module "hub" {
 | `lineage_current_edges_view_id` | no | The BigQuery view ID for latest lineage submission edges projection |
 | `lineage_events_history_table_id` | no | The BigQuery table ID for lineage submission event history |
 | `lineage_events_topic_name` | no | The Pub/Sub topic name for canonical lineage submission events |
+| `mcp_bigquery_job_user_enabled` | no | Whether opt-in BigQuery jobUser IAM is enabled for the Supercargo MCP companion service |
+| `mcp_bigquery_viewer_datasets` | no | Sorted list of BigQuery dataset IDs granted dataset-scoped roles/bigquery.dataViewer to Supercargo MCP |
 | `mcp_service_account_email` | no | The service account email of the Supercargo MCP companion service |
 | `mcp_service_name` | no | The name of the Supercargo MCP companion Cloud Run service |
 | `mcp_service_url` | no | The URI of the Supercargo MCP companion Cloud Run service |
@@ -206,6 +200,13 @@ module "hub" {
 | `shovel_service_name` | no | The name of the Metadata Shovel Cloud Run service |
 | `timesfm_incident_feedback_view_id` | no | The BigQuery view ID for TimesFM false-negative and false-alarm incident feedback |
 | `v_field_closures_view_id` | no | The BigQuery view ID for recursive column-level field lineage closures |
+
+## Migration Guide: Retiring `console_*` Inputs
+
+The legacy Web Console companion service (`console_enabled`, `console_image_tag`, `console_max_instances`, `console_allowed_invokers`, `console_iap_enabled`, `console_iap_audience`, `console_iap_allowed_members`, `console_telemetry_identity_salt`) and its outputs (`console_service_url`, `console_service_name`, `console_service_account_email`) have been retired from `modules/hub`.
+
+- **Interactive Portal / UI Surface**: Migrate portal deployments from the retired `console_*` inputs on `modules/hub` to `data_app_portal` (external portal deployment surface). Remove any `console_*` variable assignments from your `module "hub"` block before upgrading.
+- **Documentation Hosting**: `modules/docs_portal` remains preserved and unaffected in this repository for documentation portal deployments.
 
 ## Implementation
 - Source Code: `modules/hub`
