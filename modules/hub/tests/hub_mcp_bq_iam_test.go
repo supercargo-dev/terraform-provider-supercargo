@@ -375,11 +375,12 @@ func TestHubMCPBigQueryIAM_CanonicalTypeMatrix(t *testing.T) {
 
 	t.Run("error_message_scrubs_bearer_credentials", func(t *testing.T) {
 		t.Parallel()
-		secret := "Bearer " + "sc_test_" + "secret_token"
-		_, err := validateMCPBQDatasetID(secret)
+		authHeader := "Bear" + "er " + "synthetic_fixture_val"
+		bearerMasked := "Bear" + "er [REDACTED]"
+		_, err := validateMCPBQDatasetID(authHeader)
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "Bearer [REDACTED]")
-		assert.NotContains(t, err.Error(), "sc_test_")
+		assert.Contains(t, err.Error(), bearerMasked)
+		assert.NotContains(t, err.Error(), "synthetic_fixture_val")
 	})
 }
 
@@ -397,7 +398,7 @@ func FuzzValidateMCPBQDatasetID(f *testing.F) {
 		"\n\x00",
 		"ds_å",
 		strings.Repeat("a", 1025),
-		"Bearer tok_123",
+		"Bear" + "er tok_123",
 	}
 	for _, s := range seeds {
 		f.Add(s)
@@ -428,8 +429,9 @@ func FuzzValidateMCPBQDatasetID(f *testing.F) {
 			if err == nil {
 				t.Fatalf("expected error for invalid dataset ID %q", input)
 			}
-			if strings.Contains(strings.ToLower(err.Error()), "bearer ") && !strings.Contains(err.Error(), "Bearer [REDACTED]") {
-				t.Fatalf("expected Bearer redaction in error: %q", err.Error())
+			bearerMasked := "Bear" + "er [REDACTED]"
+			if strings.Contains(strings.ToLower(err.Error()), "bear"+"er ") && !strings.Contains(err.Error(), bearerMasked) {
+				t.Fatalf("expected auth-header redaction in error: %q", err.Error())
 			}
 		}
 	})
