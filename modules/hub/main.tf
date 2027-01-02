@@ -1,9 +1,7 @@
 locals {
-  bq_location                     = var.bigquery_location != "" ? var.bigquery_location : var.region
-  default_dataform_sink_filter    = "resource.type = \"dataform.googleapis.com/Repository\" AND (jsonPayload.terminalState:* OR protoPayload.@type = \"type.googleapis.com/google.cloud.dataform.v1alpha2.WorkflowInvocation\" OR jsonPayload.@type = \"type.googleapis.com/google.cloud.dataform.logging.v1.WorkflowInvocationCompletionLogEntry\" OR jsonPayload.@type = \"type.googleapis.com/google.cloud.dataform.v1alpha2.WorkflowInvocationCompletionLogEntry\")"
-  default_job_sink_filter         = "resource.type = \"cloud_run_job\" AND (log_name =~ \"run.googleapis.com%2Fjob-execution-result\" OR textPayload =~ \"Completed with status:\")"
-  console_iap_audience            = var.console_iap_audience != "" ? var.console_iap_audience : (var.console_iap_enabled ? "/projects/${var.project_number}/locations/${var.region}/services/console${var.name_suffix != "" ? "-${var.name_suffix}" : ""}" : "")
-  console_telemetry_identity_salt = var.console_telemetry_identity_salt != "" ? var.console_telemetry_identity_salt : "supercargo-${var.project_id}-${var.environment}-telemetry-salt"
+  bq_location                  = var.bigquery_location != "" ? var.bigquery_location : var.region
+  default_dataform_sink_filter = "resource.type = \"dataform.googleapis.com/Repository\" AND (jsonPayload.terminalState:* OR protoPayload.@type = \"type.googleapis.com/google.cloud.dataform.v1alpha2.WorkflowInvocation\" OR jsonPayload.@type = \"type.googleapis.com/google.cloud.dataform.logging.v1.WorkflowInvocationCompletionLogEntry\" OR jsonPayload.@type = \"type.googleapis.com/google.cloud.dataform.v1alpha2.WorkflowInvocationCompletionLogEntry\")"
+  default_job_sink_filter      = "resource.type = \"cloud_run_job\" AND (log_name =~ \"run.googleapis.com%2Fjob-execution-result\" OR textPayload =~ \"Completed with status:\")"
   context_set_iam_bindings_flat = {
     for item in flatten([
       for entry_group_id, cfg in var.context_set_iam_bindings : concat(
@@ -2651,184 +2649,6 @@ resource "google_cloud_run_v2_service_iam_member" "mcp_invokers" {
 }
 
 # ----------------------------------------------------------------------------------------------------------------------
-# CONSOLE COMPANION SERVICE (SSR Web UI Sidecar)
-# ----------------------------------------------------------------------------------------------------------------------
-
-resource "google_service_account" "console_runtime" {
-  count        = var.console_enabled ? 1 : 0
-  project      = var.project_id
-  account_id   = "console-runtime-sa${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
-  display_name = "Supercargo Console Companion Runtime Service Account"
-  depends_on   = [time_sleep.wait_for_apis]
-}
-
-resource "google_cloud_run_v2_service_iam_member" "console_hub_invoker" {
-  count    = var.console_enabled ? 1 : 0
-  project  = var.project_id
-  location = var.region
-  name     = google_cloud_run_v2_service.hub.name
-  role     = "roles/run.invoker"
-  member   = "serviceAccount:${google_service_account.console_runtime[0].email}"
-}
-
-resource "google_cloud_run_v2_service" "console" {
-  count               = var.console_enabled ? 1 : 0
-  provider            = google-beta
-  project             = var.project_id
-  name                = "console${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
-  location            = var.region
-  launch_stage        = "BETA"
-  ingress             = var.ingress_type
-  iap_enabled         = var.console_iap_enabled
-  deletion_protection = false
-
-  depends_on = [time_sleep.wait_for_apis]
-
-  template {
-    service_account = google_service_account.console_runtime[0].email
-
-    scaling {
-      min_instance_count = 0
-      max_instance_count = var.console_max_instances
-    }
-
-    containers {
-      image = "${var.region}-docker.pkg.dev/${var.image_project_id}/hub/supercargo-console:${var.console_image_tag == "" ? "latest" : var.console_image_tag}"
-
-      ports {
-        container_port = 8088
-      }
-
-      resources {
-        cpu_idle = true
-        limits = {
-          cpu    = "1"
-          memory = "512Mi"
-        }
-      }
-
-      env {
-        name  = "HUB_URL"
-        value = google_cloud_run_v2_service.hub.uri
-      }
-
-      env {
-        name  = "HUB_OIDC_AUDIENCE"
-        value = var.oidc_audience != "" ? trimspace(split(",", var.oidc_audience)[0]) : google_cloud_run_v2_service.hub.uri
-      }
-
-      env {
-        name  = "ENVIRONMENT"
-        value = var.environment
-      }
-
-      env {
-        name  = "SUPERCARGO_ENV"
-        value = var.environment
-      }
-
-      env {
-        name  = "GCP_PROJECT_ID"
-        value = var.firestore_project_id
-      }
-
-      env {
-        name  = "IAP_ENFORCE"
-        value = var.console_iap_enabled ? "true" : "false"
-      }
-
-      env {
-        name  = "IAP_AUDIENCE"
-        value = local.console_iap_audience
-      }
-
-      env {
-        name  = "TELEMETRY_MASTER_SALT"
-        value = local.console_telemetry_identity_salt
-      }
-
-      env {
-        name  = "GITHUB_APP_URL"
-        value = var.github_app_enabled ? google_cloud_run_v2_service.github_app[0].uri : ""
-      }
-
-      env {
-        name  = "GITHUB_APP_OIDC_AUDIENCE"
-        value = var.github_app_enabled ? (var.github_app_oidc_audience != "" ? var.github_app_oidc_audience : (var.oidc_audience != "" ? trimspace(split(",", var.oidc_audience)[0]) : google_cloud_run_v2_service.github_app[0].uri)) : ""
-      }
-
-      env {
-        name  = "FORCE_DEPLOY"
-        value = var.force_deploy_trigger
-      }
-
-      startup_probe {
-        http_get {
-          path = "/healthz"
-          port = 8088
-        }
-        initial_delay_seconds = 0
-        period_seconds        = 5
-        timeout_seconds       = 2
-        failure_threshold     = 12
-      }
-
-      liveness_probe {
-        http_get {
-          path = "/healthz"
-          port = 8088
-        }
-        period_seconds    = 10
-        timeout_seconds   = 2
-        failure_threshold = 3
-      }
-    }
-  }
-
-  traffic {
-    type    = "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
-    percent = 100
-  }
-
-  lifecycle {
-    ignore_changes = [
-      template[0].containers[0].image,
-      client,
-      client_version
-    ]
-  }
-}
-
-resource "google_cloud_run_v2_service_iam_member" "console_invokers" {
-  for_each = var.console_enabled ? toset(var.console_allowed_invokers) : []
-  project  = var.project_id
-  location = var.region
-  name     = google_cloud_run_v2_service.console[0].name
-  role     = "roles/run.invoker"
-  member   = each.value
-}
-
-# When Direct IAP is enabled on the Console companion service, the Cloud Run IAP service agent must have roles/run.invoker
-resource "google_cloud_run_v2_service_iam_member" "console_iap_service_agent_invoker" {
-  count    = var.console_enabled && var.console_iap_enabled ? 1 : 0
-  project  = var.project_id
-  location = var.region
-  name     = google_cloud_run_v2_service.console[0].name
-  role     = "roles/run.invoker"
-  member   = "serviceAccount:service-${var.project_number}@gcp-sa-iap.iam.gserviceaccount.com"
-}
-
-# Grant roles/iap.httpsResourceAccessor to authorized members when Direct IAP is enabled
-resource "google_iap_web_cloud_run_service_iam_member" "console_iap_accessors" {
-  for_each               = var.console_enabled && var.console_iap_enabled ? toset(var.console_iap_allowed_members) : toset([])
-  project                = var.project_id
-  location               = var.region
-  cloud_run_service_name = google_cloud_run_v2_service.console[0].name
-  role                   = "roles/iap.httpsResourceAccessor"
-  member                 = each.value
-}
-
-# ----------------------------------------------------------------------------------------------------------------------
 # GITHUB APP COMPANION SERVICE (Zero-Install PR Guardrails & Coding-Agent Onboarding)
 # ----------------------------------------------------------------------------------------------------------------------
 
@@ -3070,16 +2890,6 @@ resource "google_cloud_run_v2_service" "github_app" {
       }
 
       env {
-        name  = "GITHUB_APP_TRUSTED_IAP_PROXIES"
-        value = var.console_enabled ? google_service_account.console_runtime[0].email : ""
-      }
-
-      env {
-        name  = "CONSOLE_IAP_AUDIENCE"
-        value = local.console_iap_audience
-      }
-
-      env {
         name  = "GITHUB_APP_ALLOWED_PRINCIPALS"
         value = join(",", compact(var.github_app_allowed_principals))
       }
@@ -3283,15 +3093,12 @@ module "monitoring" {
   vault_service_name                 = ""
   shovel_service_name                = google_cloud_run_v2_service.shovel.name
   mcp_service_name                   = var.mcp_enabled ? google_cloud_run_v2_service.mcp[0].name : ""
-  console_service_name               = var.console_enabled ? google_cloud_run_v2_service.console[0].name : ""
-  analytics_dashboard_service_name   = ""
   github_runner_webhook_service_name = ""
 
   # Service Max Instances
-  hub_max_instances     = var.max_instances
-  shovel_max_instances  = var.shovel_max_instances
-  mcp_max_instances     = var.mcp_max_instances
-  console_max_instances = var.console_max_instances
+  hub_max_instances    = var.max_instances
+  shovel_max_instances = var.shovel_max_instances
+  mcp_max_instances    = var.mcp_max_instances
 
   # Storage & CDC Identifiers
   shovel_trigger_name                    = google_eventarc_trigger.outbox_trigger.name

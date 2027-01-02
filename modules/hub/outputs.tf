@@ -83,21 +83,6 @@ output "mcp_service_account_email" {
   value       = var.mcp_enabled ? google_service_account.mcp_runtime[0].email : null
 }
 
-output "console_service_url" {
-  description = "The URI of the Supercargo Console companion Cloud Run service"
-  value       = var.console_enabled ? google_cloud_run_v2_service.console[0].uri : null
-}
-
-output "console_service_name" {
-  description = "The name of the Supercargo Console companion Cloud Run service"
-  value       = var.console_enabled ? google_cloud_run_v2_service.console[0].name : null
-}
-
-output "console_service_account_email" {
-  description = "The service account email of the Supercargo Console companion service"
-  value       = var.console_enabled ? google_service_account.console_runtime[0].email : null
-}
-
 output "github_app_service_url" {
   description = "The URI of the Supercargo GitHub App companion Cloud Run service"
   value       = var.github_app_enabled ? google_cloud_run_v2_service.github_app[0].uri : null
