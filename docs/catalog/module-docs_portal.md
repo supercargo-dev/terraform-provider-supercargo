@@ -42,6 +42,7 @@ module "docs_portal" {
 | `max_instances` | `number` | `3` | no | The maximum number of instances for the Docs Portal service |
 | `project_id` | `string` | *required* | no | The GCP project ID where resources will be provisioned |
 | `region` | `string` | `"europe-west1"` | no | The GCP region for regional resources (Cloud Run, Domain Mapping) |
+| `service_account_id` | `string` | `""` | no | Optional custom service account ID (6-30 chars, lowercase letters, digits, hyphens). Leave empty to derive deterministically from service_name. |
 | `service_name` | `string` | `"docs-portal"` | no | The name of the Cloud Run service |
 
 ## Module Outputs
@@ -50,6 +51,7 @@ module "docs_portal" {
 | :--- | :--- | :--- |
 | `cloud_run_uri` | no | The default *.run.app URI generated for the Cloud Run service |
 | `domain_mapping_dns_records` | no | DNS resource records (A, AAAA, CNAME) required by DNS registrar for custom domain mapping |
+| `service_account_email` | no | The email of the dedicated least-privilege service account used by the docs portal Cloud Run service |
 | `service_url` | no | The authoritative HTTPS URL for the docs portal |
 
 ## Implementation
