@@ -11,7 +11,7 @@ data "supercargo_shared_plane_products" "this" {
 
 locals {
   candidate_push_sa_id  = "sc-push-${var.domain}"
-  push_invoker_sa_id    = length(local.candidate_push_sa_id) <= 30 ? local.candidate_push_sa_id : "${regexreplace(substr(local.candidate_push_sa_id, 0, 23), "-+$", "")}-${substr(sha256(local.candidate_push_sa_id), 0, 6)}"
+  push_invoker_sa_id    = length(local.candidate_push_sa_id) <= 30 ? local.candidate_push_sa_id : "${replace(substr(local.candidate_push_sa_id, 0, 23), "/-+$/", "")}-${substr(sha256(local.candidate_push_sa_id), 0, 6)}"
   push_invoker_sa_email = "${local.push_invoker_sa_id}@${var.project_id}.iam.gserviceaccount.com"
   pubsub_service_agent  = "serviceAccount:service-${data.google_project.current.number}@gcp-sa-pubsub.iam.gserviceaccount.com"
   bigquery_location     = var.bigquery_location != "" ? var.bigquery_location : var.region
@@ -44,7 +44,7 @@ locals {
 
   internal_tables = {
     for entry in local.internal_table_entries : entry.key => merge(entry, {
-      subscription_name = length(entry.raw_sub_name) <= 255 ? entry.raw_sub_name : "${regexreplace(substr(entry.raw_sub_name, 0, 248), "-+$", "")}-${substr(sha256(entry.raw_sub_name), 0, 6)}"
+      subscription_name = length(entry.raw_sub_name) <= 255 ? entry.raw_sub_name : "${replace(substr(entry.raw_sub_name, 0, 248), "/-+$/", "")}-${substr(sha256(entry.raw_sub_name), 0, 6)}"
     })
   }
 }

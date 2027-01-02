@@ -2,6 +2,7 @@ package provider_test
 
 import (
 	"crypto/md5"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -476,8 +477,8 @@ func TestModules_DataProduct_DLTIngress(t *testing.T) {
 		assert.Contains(t, dltContent, "length(local.candidate_scheduler_sa) <= 30", "dlt_scheduler_sa_id must guard length <= 30")
 		assert.Contains(t, dltContent, "md5(local.candidate_runner_sa)", "dlt_runner_sa_id must hash candidate using md5")
 		assert.Contains(t, dltContent, "md5(local.candidate_scheduler_sa)", "dlt_scheduler_sa_id must hash candidate using md5")
-		assert.Contains(t, dltContent, `regexreplace(substr(local.candidate_runner_sa, 0, 23), "-+$", "")`, "dlt_runner_sa_id must strip trailing hyphens before hash suffix")
-		assert.Contains(t, dltContent, `regexreplace(substr(local.candidate_scheduler_sa, 0, 23), "-+$", "")`, "dlt_scheduler_sa_id must strip trailing hyphens before hash suffix")
+		assert.Contains(t, dltContent, `replace(substr(local.candidate_runner_sa, 0, 23), "/-+$/", "")`, "dlt_runner_sa_id must strip trailing hyphens before hash suffix")
+		assert.Contains(t, dltContent, `replace(substr(local.candidate_scheduler_sa, 0, 23), "/-+$/", "")`, "dlt_scheduler_sa_id must strip trailing hyphens before hash suffix")
 
 		// Table-driven matrix testing collision-resistant SA derivation algorithm
 		deriveSA := func(cand string) string {
@@ -8775,4 +8776,289 @@ func TestModules_HubGitHubAppCompanionService_AST(t *testing.T) {
 		assert.Contains(t, consoleEnv["GITHUB_APP_URL"], "google_cloud_run_v2_service.github_app[0].uri")
 		assert.Contains(t, consoleEnv["GITHUB_APP_OIDC_AUDIENCE"], "var.github_app_enabled")
 	})
+}
+
+type hclFuncCallWalker struct {
+	onFuncCall func(node *hclsyntax.FunctionCallExpr)
+}
+
+func (w *hclFuncCallWalker) Enter(node hclsyntax.Node) hcl.Diagnostics {
+	if fn, ok := node.(*hclsyntax.FunctionCallExpr); ok && w.onFuncCall != nil {
+		w.onFuncCall(fn)
+	}
+	return nil
+}
+
+func (w *hclFuncCallWalker) Exit(node hclsyntax.Node) hcl.Diagnostics {
+	return nil
+}
+
+func collectRegexreplaceCalls(body *hclsyntax.Body) []*hclsyntax.FunctionCallExpr {
+	var hits []*hclsyntax.FunctionCallExpr
+	hclsyntax.Walk(body, &hclFuncCallWalker{
+		onFuncCall: func(fn *hclsyntax.FunctionCallExpr) {
+			if fn.Name == "regexreplace" {
+				hits = append(hits, fn)
+			}
+		},
+	})
+	return hits
+}
+
+func TestModules_NoNonexistentRegexreplace_AST(t *testing.T) {
+	t.Parallel()
+
+	tfFiles, err := filepath.Glob(filepath.Join("..", "..", "modules", "*", "*.tf"))
+	require.NoError(t, err)
+	require.NotEmpty(t, tfFiles, "expected at least one .tf file under ../../modules/*/*.tf")
+
+	// Fresh parser per test invocation (hclparse.Parser.files is unsynchronized under -race).
+	parser := hclparse.NewParser()
+	parsedFiles := make(map[string]*hcl.File, len(tfFiles))
+	for _, tfPath := range tfFiles {
+		hf, diags := parser.ParseHCLFile(tfPath)
+		require.False(t, diags.HasErrors(), "HCL parse errors in %s: %s", tfPath, diags.Error())
+		require.NotNil(t, hf)
+
+		body, ok := hf.Body.(*hclsyntax.Body)
+		require.True(t, ok, "expected *hclsyntax.Body for %s", tfPath)
+
+		relKey := filepath.ToSlash(filepath.Join(filepath.Base(filepath.Dir(tfPath)), filepath.Base(tfPath)))
+		parsedFiles[relKey] = hf
+
+		for _, fn := range collectRegexreplaceCalls(body) {
+			t.Errorf("%s:%d:%d: nonexistent Terraform function regexreplace() called; use replace(..., \"/-+$/\", \"\")",
+				relKey, fn.NameRange.Start.Line, fn.NameRange.Start.Column)
+		}
+	}
+
+	t.Run("DetectsNestedRegexreplaceInHCL", func(t *testing.T) {
+		t.Parallel()
+		badParser := hclparse.NewParser()
+		badHCL := []byte(`
+locals {
+  sa = length(var.x) <= 30 ? var.x : "${regexreplace(substr(var.x, 0, 23), "-+$", "")}-${substr(md5(var.x), 0, 6)}"
+}
+`)
+		hf, diags := badParser.ParseHCL(badHCL, "bad.tf")
+		require.False(t, diags.HasErrors())
+		body, ok := hf.Body.(*hclsyntax.Body)
+		require.True(t, ok)
+		hits := collectRegexreplaceCalls(body)
+		require.Len(t, hits, 1, "AST walker must catch nested regexreplace() inside template/conditional")
+		assert.Equal(t, "regexreplace", hits[0].Name)
+	})
+
+	targets := []struct {
+		relPath      string
+		localName    string
+		wantReplace  string
+		wantHashCall string
+		forbidHash   string
+		wantHashExpr string
+	}{
+		{
+			relPath:      "bento_ingress/main.tf",
+			localName:    "service_account_id",
+			wantReplace:  `replace(substr(local.candidate_sa, 0, 23), "/-+$/", "")`,
+			wantHashCall: "md5",
+			forbidHash:   "sha256",
+			wantHashExpr: "substr(md5(local.candidate_sa), 0, 6)",
+		},
+		{
+			relPath:      "data_product/dlt_ports.tf",
+			localName:    "gsheet_state_bucket_name",
+			wantReplace:  `replace(substr(local.raw_gsheet_state_bucket, 0, 56), "/-+$/", "")`,
+			wantHashCall: "md5",
+			forbidHash:   "sha256",
+			wantHashExpr: "substr(md5(local.raw_gsheet_state_bucket), 0, 6)",
+		},
+		{
+			relPath:      "data_product/dlt_ports.tf",
+			localName:    "dlt_runner_sa_id",
+			wantReplace:  `replace(substr(local.candidate_runner_sa, 0, 23), "/-+$/", "")`,
+			wantHashCall: "md5",
+			forbidHash:   "sha256",
+			wantHashExpr: "substr(md5(local.candidate_runner_sa), 0, 6)",
+		},
+		{
+			relPath:      "data_product/dlt_ports.tf",
+			localName:    "dlt_scheduler_sa_id",
+			wantReplace:  `replace(substr(local.candidate_scheduler_sa, 0, 23), "/-+$/", "")`,
+			wantHashCall: "md5",
+			forbidHash:   "sha256",
+			wantHashExpr: "substr(md5(local.candidate_scheduler_sa), 0, 6)",
+		},
+		{
+			relPath:      "shared_domain/main.tf",
+			localName:    "push_invoker_sa_id",
+			wantReplace:  `replace(substr(local.candidate_push_sa_id, 0, 23), "/-+$/", "")`,
+			wantHashCall: "sha256",
+			forbidHash:   "md5",
+			wantHashExpr: "substr(sha256(local.candidate_push_sa_id), 0, 6)",
+		},
+		{
+			relPath:      "shared_domain/main.tf",
+			localName:    "internal_tables",
+			wantReplace:  `replace(substr(entry.raw_sub_name, 0, 248), "/-+$/", "")`,
+			wantHashCall: "sha256",
+			forbidHash:   "md5",
+			wantHashExpr: "substr(sha256(entry.raw_sub_name), 0, 6)",
+		},
+		{
+			relPath:      "shared_repair_relay/main.tf",
+			localName:    "computed_push_invoker_sa_id",
+			wantReplace:  `replace(substr(local.candidate_push_sa_id, 0, 23), "/-+$/", "")`,
+			wantHashCall: "sha256",
+			forbidHash:   "md5",
+			wantHashExpr: "substr(sha256(local.candidate_push_sa_id), 0, 6)",
+		},
+	}
+
+	for _, tc := range targets {
+		tc := tc
+		t.Run(tc.relPath+"/"+tc.localName, func(t *testing.T) {
+			t.Parallel()
+			hf, ok := parsedFiles[tc.relPath]
+			require.True(t, ok, "missing parsed file %s", tc.relPath)
+			body := hf.Body.(*hclsyntax.Body)
+
+			var attr *hclsyntax.Attribute
+			for _, block := range body.Blocks {
+				if block.Type == "locals" {
+					if a, exists := block.Body.Attributes[tc.localName]; exists {
+						attr = a
+						break
+					}
+				}
+			}
+			require.NotNil(t, attr, "missing local %q in %s", tc.localName, tc.relPath)
+
+			exprSrc := getExprSource(hf, attr.Expr)
+			assert.Contains(t, exprSrc, tc.wantReplace)
+			assert.Contains(t, exprSrc, tc.wantHashExpr)
+
+			var foundReplace, foundOuterSubstr, foundWantHash, foundForbidHash bool
+			hclsyntax.Walk(attr.Expr, &hclFuncCallWalker{
+				onFuncCall: func(fn *hclsyntax.FunctionCallExpr) {
+					switch fn.Name {
+					case "replace":
+						if getExprSource(hf, fn) == tc.wantReplace {
+							foundReplace = true
+						}
+					case "substr":
+						if len(fn.Args) > 0 {
+							if inner, ok := fn.Args[0].(*hclsyntax.FunctionCallExpr); ok && inner.Name == "replace" {
+								foundOuterSubstr = true
+							}
+						}
+					case tc.wantHashCall:
+						foundWantHash = true
+					case tc.forbidHash:
+						foundForbidHash = true
+					}
+				},
+			})
+			assert.True(t, foundReplace, "expected AST replace(..., \"/-+$/\", \"\") call in %s.%s", tc.relPath, tc.localName)
+			assert.False(t, foundOuterSubstr, "unexpected redundant outer substr(replace(...)) in %s.%s", tc.relPath, tc.localName)
+			assert.True(t, foundWantHash, "expected %s hash call in %s.%s", tc.wantHashCall, tc.relPath, tc.localName)
+			assert.False(t, foundForbidHash, "unexpected %s hash call in %s.%s", tc.forbidHash, tc.relPath, tc.localName)
+		})
+	}
+}
+
+func TestModules_TruncationBoundaryMatrix(t *testing.T) {
+	t.Parallel()
+
+	reTrailingHyphens := regexp.MustCompile(`-+$`)
+	deriveID := func(t *testing.T, cand string, maxLen, prefixLen int, hashAlgo string) string {
+		t.Helper()
+		if len(cand) <= maxLen {
+			return cand
+		}
+		pfxRegex := reTrailingHyphens.ReplaceAllString(cand[:prefixLen], "")
+		pfxTrim := strings.TrimRight(cand[:prefixLen], "-")
+		require.Equal(t, pfxTrim, pfxRegex, "RE2 /-+$ / must match strings.TrimRight('-', ...)")
+
+		var digest string
+		switch hashAlgo {
+		case "md5":
+			digest = fmt.Sprintf("%x", md5.Sum([]byte(cand)))
+		case "sha256":
+			digest = fmt.Sprintf("%x", sha256.Sum256([]byte(cand)))
+		default:
+			t.Fatalf("unsupported hash algorithm %q", hashAlgo)
+		}
+		return pfxRegex + "-" + digest[:6]
+	}
+
+	expectedHashPrefix := func(t *testing.T, cand, hashAlgo string) string {
+		t.Helper()
+		switch hashAlgo {
+		case "md5":
+			return fmt.Sprintf("%x", md5.Sum([]byte(cand)))[:6]
+		case "sha256":
+			return fmt.Sprintf("%x", sha256.Sum256([]byte(cand)))[:6]
+		default:
+			t.Fatalf("unsupported hash algorithm %q", hashAlgo)
+			return ""
+		}
+	}
+
+	classes := []struct {
+		name      string
+		maxLen    int
+		prefixLen int
+		hashAlgo  string
+	}{
+		{name: "30_23_md5", maxLen: 30, prefixLen: 23, hashAlgo: "md5"},
+		{name: "63_56_md5", maxLen: 63, prefixLen: 56, hashAlgo: "md5"},
+		{name: "30_23_sha256", maxLen: 30, prefixLen: 23, hashAlgo: "sha256"},
+		{name: "255_248_sha256", maxLen: 255, prefixLen: 248, hashAlgo: "sha256"},
+	}
+
+	for _, cls := range classes {
+		cls := cls
+		t.Run(cls.name, func(t *testing.T) {
+			t.Parallel()
+
+			shortCand := "sc-" + strings.Repeat("a", cls.maxLen-13)
+			exactCand := "sc-" + strings.Repeat("b", cls.maxLen-3)
+			longCand := "sc-" + strings.Repeat("c", cls.maxLen+9)
+			singleHyphenBoundary := "sc-" + strings.Repeat("d", cls.prefixLen-4) + "-" + strings.Repeat("e", 15)
+			multiHyphenBoundary := "sc-" + strings.Repeat("f", cls.prefixLen-6) + "---" + strings.Repeat("g", 15)
+
+			cases := []struct {
+				name       string
+				candidate  string
+				wantSuffix bool
+				wantLen    int
+			}{
+				{name: "short", candidate: shortCand, wantSuffix: false, wantLen: len(shortCand)},
+				{name: "exact", candidate: exactCand, wantSuffix: false, wantLen: cls.maxLen},
+				{name: "long", candidate: longCand, wantSuffix: true, wantLen: cls.maxLen},
+				{name: "trailing_hyphen_at_boundary", candidate: singleHyphenBoundary, wantSuffix: true, wantLen: cls.maxLen - 1},
+				{name: "multi_trailing_hyphens_at_boundary", candidate: multiHyphenBoundary, wantSuffix: true, wantLen: cls.maxLen - 3},
+			}
+
+			for _, tc := range cases {
+				tc := tc
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					got := deriveID(t, tc.candidate, cls.maxLen, cls.prefixLen, cls.hashAlgo)
+					assert.LessOrEqual(t, len(got), cls.maxLen)
+					assert.Equal(t, tc.wantLen, len(got))
+					assert.False(t, strings.HasSuffix(got, "-"), "must not end with trailing hyphen: %q", got)
+					assert.NotContains(t, got, "--", "must not contain double hyphen at boundary: %q", got)
+
+					if !tc.wantSuffix {
+						assert.Equal(t, tc.candidate, got)
+					} else {
+						wantHash := expectedHashPrefix(t, tc.candidate, cls.hashAlgo)
+						assert.True(t, strings.HasSuffix(got, "-"+wantHash), "expected suffix -%s on %q", wantHash, got)
+					}
+				})
+			}
+		})
+	}
 }
