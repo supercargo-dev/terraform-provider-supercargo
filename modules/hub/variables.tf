@@ -190,6 +190,27 @@ variable "mcp_oidc_audience" {
   default     = ""
 }
 
+variable "mcp_bigquery_enabled" {
+  description = "Whether to grant opt-in least-privilege BigQuery IAM (roles/bigquery.jobUser on var.project_id and dataset-scoped roles/bigquery.dataViewer on var.mcp_bigquery_viewer_datasets) to supercargo-mcp-sa when mcp_enabled is true"
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "mcp_bigquery_viewer_datasets" {
+  description = "BigQuery dataset IDs within var.project_id granted dataset-scoped roles/bigquery.dataViewer for supercargo-mcp when mcp_bigquery_enabled is true"
+  type        = list(string)
+  default     = []
+  nullable    = false
+  validation {
+    condition = alltrue([
+      for ds in var.mcp_bigquery_viewer_datasets :
+      can(regex("^[A-Za-z0-9_]+$", ds)) && length(ds) <= 1024
+    ])
+    error_message = "Each entry in mcp_bigquery_viewer_datasets must be a valid BigQuery dataset ID matching ^[A-Za-z0-9_]{1,1024}$ (letters, digits, and underscores only; project-wide wildcards are not permitted)."
+  }
+}
+
 variable "enable_health_mesh" {
   description = "Whether to provision the Pub/Sub health events mesh, BigQuery catalog dataset, and streaming subscription"
   type        = bool
@@ -436,61 +457,6 @@ variable "shovel_max_instances" {
   description = "The maximum number of instances for the metadata shovel service"
   type        = number
   default     = 3
-}
-
-variable "console_enabled" {
-  description = "Whether to deploy the Supercargo Console companion Cloud Run service"
-  type        = bool
-  default     = false
-}
-
-variable "console_image_tag" {
-  description = "The image tag for the supercargo-console service (Git SHA). Optional for local infra updates."
-  type        = string
-  default     = ""
-}
-
-variable "console_max_instances" {
-  description = "The maximum number of instances for the Console companion service"
-  type        = number
-  default     = 3
-}
-
-variable "console_allowed_invokers" {
-  description = "List of IAM members authorized to invoke the Console companion service"
-  type        = list(string)
-  default     = []
-}
-
-variable "console_iap_enabled" {
-  description = "Whether to enable Direct IAP for the Console companion service"
-  type        = bool
-  default     = false
-}
-
-variable "console_iap_audience" {
-  description = "Expected IAP JWT audience for the Console companion service (defaults to /projects/<project_number>/locations/<region>/services/console[-<name_suffix>] when Direct IAP is enabled)"
-  type        = string
-  default     = ""
-}
-
-variable "console_iap_allowed_members" {
-  description = "List of IAM members (e.g. domain:..., user:..., group:...) granted roles/iap.httpsResourceAccessor on the Console companion service when Direct IAP is enabled"
-  type        = list(string)
-  default     = []
-  validation {
-    condition = alltrue([
-      for m in var.console_iap_allowed_members :
-      startswith(m, "user:") || startswith(m, "domain:") || startswith(m, "group:") || startswith(m, "serviceAccount:")
-    ])
-    error_message = "Each member in console_iap_allowed_members must be a valid IAM principal string starting with 'user:', 'domain:', 'group:', or 'serviceAccount:'."
-  }
-}
-
-variable "console_telemetry_identity_salt" {
-  description = "Identity salt for console operational telemetry hashing (defaults to project/environment scoped salt when empty)"
-  type        = string
-  default     = ""
 }
 
 variable "github_app_enabled" {

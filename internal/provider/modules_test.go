@@ -27,7 +27,6 @@ func TestModules_CloudRunLifecycleDecoupling(t *testing.T) {
 		{moduleName: "hub", resourceName: "hub"},
 		{moduleName: "hub", resourceName: "shovel"},
 		{moduleName: "hub", resourceName: "mcp"},
-		{moduleName: "hub", resourceName: "console"},
 		{moduleName: "hub", resourceName: "github_app"},
 		{moduleName: "vault", resourceName: "vault"},
 		{moduleName: "gateway", resourceName: "gateway"},
@@ -4767,7 +4766,6 @@ func TestModules_ControlPlaneModuleVariablesAndEnv(t *testing.T) {
 			{moduleName: "hub", resourceName: "hub", maxInstancesVar: "max_instances", maxInstancesExpr: "var.max_instances"},
 			{moduleName: "hub", resourceName: "shovel", maxInstancesVar: "shovel_max_instances", maxInstancesExpr: "var.shovel_max_instances"},
 			{moduleName: "hub", resourceName: "mcp", maxInstancesVar: "mcp_max_instances", maxInstancesExpr: "var.mcp_max_instances"},
-			{moduleName: "hub", resourceName: "console", maxInstancesVar: "console_max_instances", maxInstancesExpr: "var.console_max_instances"},
 			{moduleName: "hub", resourceName: "github_app", maxInstancesVar: "github_app_max_instances", maxInstancesExpr: "var.github_app_max_instances"},
 			{moduleName: "vault", resourceName: "vault", maxInstancesVar: "max_instances", maxInstancesExpr: "var.max_instances"},
 			{moduleName: "gateway", resourceName: "gateway", maxInstancesVar: "max_instances", maxInstancesExpr: "var.max_instances"},
@@ -5129,182 +5127,6 @@ func (w *astWalker) Enter(node hclsyntax.Node) hcl.Diagnostics {
 
 func (w *astWalker) Exit(node hclsyntax.Node) hcl.Diagnostics {
 	return nil
-}
-
-func TestModules_Console_DirectIAP_AST(t *testing.T) {
-	t.Parallel()
-	modulesDir := "../../modules"
-
-	t.Run("variables_console_iap_allowed_members", func(t *testing.T) {
-		t.Parallel()
-		parser := hclparse.NewParser()
-		varPath := filepath.Join(modulesDir, "hub", "variables.tf")
-		file, syntaxBody := parseHCLFileAST(t, parser, varPath)
-
-		var varBlock *hclsyntax.Block
-		for _, block := range syntaxBody.Blocks {
-			if block.Type == "variable" && len(block.Labels) > 0 && block.Labels[0] == "console_iap_allowed_members" {
-				varBlock = block
-				break
-			}
-		}
-		require.NotNil(t, varBlock, "variable \"console_iap_allowed_members\" must be defined in modules/hub/variables.tf")
-
-		typeAttr, hasType := varBlock.Body.Attributes["type"]
-		require.True(t, hasType, "console_iap_allowed_members must specify type")
-		assert.Equal(t, "list(string)", getExprSource(file, typeAttr.Expr))
-
-		defaultAttr, hasDefault := varBlock.Body.Attributes["default"]
-		require.True(t, hasDefault, "console_iap_allowed_members must specify default")
-		assert.Equal(t, "[]", getExprSource(file, defaultAttr.Expr))
-
-		var validationBlock *hclsyntax.Block
-		for _, b := range varBlock.Body.Blocks {
-			if b.Type == "validation" {
-				validationBlock = b
-				break
-			}
-		}
-		require.NotNil(t, validationBlock, "console_iap_allowed_members must specify validation block")
-		condAttr, hasCond := validationBlock.Body.Attributes["condition"]
-		require.True(t, hasCond, "validation block must have condition attribute")
-		condSrc := getExprSource(file, condAttr.Expr)
-		assert.Contains(t, condSrc, "startswith(m, \"user:\")")
-		assert.Contains(t, condSrc, "startswith(m, \"domain:\")")
-		assert.Contains(t, condSrc, "startswith(m, \"group:\")")
-		assert.Contains(t, condSrc, "startswith(m, \"serviceAccount:\")")
-	})
-
-	t.Run("main_console_iap_audience_local_and_env", func(t *testing.T) {
-		t.Parallel()
-		parser := hclparse.NewParser()
-		mainPath := filepath.Join(modulesDir, "hub", "main.tf")
-		file, syntaxBody := parseHCLFileAST(t, parser, mainPath)
-
-		var localConsoleIAPAudienceAttr *hclsyntax.Attribute
-		for _, block := range syntaxBody.Blocks {
-			if block.Type == "locals" {
-				if attr, ok := block.Body.Attributes["console_iap_audience"]; ok {
-					localConsoleIAPAudienceAttr = attr
-					break
-				}
-			}
-		}
-		require.NotNil(t, localConsoleIAPAudienceAttr, "local.console_iap_audience must be defined in modules/hub/main.tf")
-		exprSrc := getExprSource(file, localConsoleIAPAudienceAttr.Expr)
-		expectedAudienceExpr := `var.console_iap_audience != "" ? var.console_iap_audience : (var.console_iap_enabled ? "/projects/${var.project_number}/locations/${var.region}/services/console${var.name_suffix != "" ? "-${var.name_suffix}" : ""}" : "")`
-		assert.Equal(t, expectedAudienceExpr, exprSrc)
-
-		// Check google_cloud_run_v2_service.console env IAP_AUDIENCE
-		var consoleServiceBlock *hclsyntax.Block
-		for _, block := range syntaxBody.Blocks {
-			if block.Type == "resource" && len(block.Labels) == 2 && block.Labels[0] == "google_cloud_run_v2_service" && block.Labels[1] == "console" {
-				consoleServiceBlock = block
-				break
-			}
-		}
-		require.NotNil(t, consoleServiceBlock, "google_cloud_run_v2_service.console must exist in modules/hub/main.tf")
-
-		var foundIAPAudienceEnv bool
-		var foundTelemetryMasterSaltEnv bool
-		for _, templateBlock := range consoleServiceBlock.Body.Blocks {
-			if templateBlock.Type == "template" {
-				for _, containersBlock := range templateBlock.Body.Blocks {
-					if containersBlock.Type == "containers" {
-						for _, envBlock := range containersBlock.Body.Blocks {
-							if envBlock.Type == "env" {
-								if nameAttr, ok := envBlock.Body.Attributes["name"]; ok {
-									envName := getExprSource(file, nameAttr.Expr)
-									if envName == `"IAP_AUDIENCE"` {
-										valAttr, hasVal := envBlock.Body.Attributes["value"]
-										require.True(t, hasVal, "IAP_AUDIENCE env block must have value")
-										assert.Equal(t, "local.console_iap_audience", getExprSource(file, valAttr.Expr))
-										foundIAPAudienceEnv = true
-									}
-									if envName == `"TELEMETRY_MASTER_SALT"` {
-										valAttr, hasVal := envBlock.Body.Attributes["value"]
-										require.True(t, hasVal, "TELEMETRY_MASTER_SALT env block must have value")
-										assert.Equal(t, "local.console_telemetry_identity_salt", getExprSource(file, valAttr.Expr))
-										foundTelemetryMasterSaltEnv = true
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-		assert.True(t, foundIAPAudienceEnv, "google_cloud_run_v2_service.console must wire IAP_AUDIENCE to local.console_iap_audience")
-		assert.True(t, foundTelemetryMasterSaltEnv, "google_cloud_run_v2_service.console must wire TELEMETRY_MASTER_SALT to local.console_telemetry_identity_salt")
-	})
-
-	t.Run("main_console_iap_service_agent_invoker_resource", func(t *testing.T) {
-		t.Parallel()
-		parser := hclparse.NewParser()
-		mainPath := filepath.Join(modulesDir, "hub", "main.tf")
-		file, syntaxBody := parseHCLFileAST(t, parser, mainPath)
-
-		var invokerBlock *hclsyntax.Block
-		for _, block := range syntaxBody.Blocks {
-			if block.Type == "resource" && len(block.Labels) == 2 &&
-				block.Labels[0] == "google_cloud_run_v2_service_iam_member" &&
-				block.Labels[1] == "console_iap_service_agent_invoker" {
-				invokerBlock = block
-				break
-			}
-		}
-		require.NotNil(t, invokerBlock, "resource google_cloud_run_v2_service_iam_member.console_iap_service_agent_invoker must be declared in modules/hub/main.tf")
-
-		countAttr, hasCount := invokerBlock.Body.Attributes["count"]
-		require.True(t, hasCount, "console_iap_service_agent_invoker must define count")
-		assert.Equal(t, "var.console_enabled && var.console_iap_enabled ? 1 : 0", getExprSource(file, countAttr.Expr))
-
-		roleAttr, hasRole := invokerBlock.Body.Attributes["role"]
-		require.True(t, hasRole, "console_iap_service_agent_invoker must define role")
-		assert.Equal(t, `"roles/run.invoker"`, getExprSource(file, roleAttr.Expr))
-
-		memberAttr, hasMember := invokerBlock.Body.Attributes["member"]
-		require.True(t, hasMember, "console_iap_service_agent_invoker must define member")
-		assert.Equal(t, `"serviceAccount:service-${var.project_number}@gcp-sa-iap.iam.gserviceaccount.com"`, getExprSource(file, memberAttr.Expr))
-
-		nameAttr, hasName := invokerBlock.Body.Attributes["name"]
-		require.True(t, hasName, "console_iap_service_agent_invoker must define name")
-		assert.Equal(t, "google_cloud_run_v2_service.console[0].name", getExprSource(file, nameAttr.Expr))
-	})
-
-	t.Run("main_console_iap_accessors_resource", func(t *testing.T) {
-		t.Parallel()
-		parser := hclparse.NewParser()
-		mainPath := filepath.Join(modulesDir, "hub", "main.tf")
-		file, syntaxBody := parseHCLFileAST(t, parser, mainPath)
-
-		var accessorBlock *hclsyntax.Block
-		for _, block := range syntaxBody.Blocks {
-			if block.Type == "resource" && len(block.Labels) == 2 &&
-				block.Labels[0] == "google_iap_web_cloud_run_service_iam_member" &&
-				block.Labels[1] == "console_iap_accessors" {
-				accessorBlock = block
-				break
-			}
-		}
-		require.NotNil(t, accessorBlock, "resource google_iap_web_cloud_run_service_iam_member.console_iap_accessors must be declared in modules/hub/main.tf")
-
-		forEachAttr, hasForEach := accessorBlock.Body.Attributes["for_each"]
-		require.True(t, hasForEach, "console_iap_accessors must define for_each")
-		assert.Equal(t, "var.console_enabled && var.console_iap_enabled ? toset(var.console_iap_allowed_members) : toset([])", getExprSource(file, forEachAttr.Expr))
-
-		roleAttr, hasRole := accessorBlock.Body.Attributes["role"]
-		require.True(t, hasRole, "console_iap_accessors must define role")
-		assert.Equal(t, `"roles/iap.httpsResourceAccessor"`, getExprSource(file, roleAttr.Expr))
-
-		memberAttr, hasMember := accessorBlock.Body.Attributes["member"]
-		require.True(t, hasMember, "console_iap_accessors must define member")
-		assert.Equal(t, "each.value", getExprSource(file, memberAttr.Expr))
-
-		svcNameAttr, hasSvcName := accessorBlock.Body.Attributes["cloud_run_service_name"]
-		require.True(t, hasSvcName, "console_iap_accessors must define cloud_run_service_name")
-		assert.Equal(t, "google_cloud_run_v2_service.console[0].name", getExprSource(file, svcNameAttr.Expr))
-	})
 }
 
 func findAnalyticsRunnerModuleDir(t *testing.T) string {
@@ -6537,10 +6359,10 @@ func TestModules_ControlPlaneMonitoring(t *testing.T) {
 		expectedVars := []string{
 			"project_id", "environment", "name_suffix", "region",
 			"hub_service_name", "vault_service_name", "shovel_service_name",
-			"mcp_service_name", "console_service_name", "analytics_dashboard_service_name",
+			"mcp_service_name",
 			"github_runner_webhook_service_name",
 			"hub_max_instances", "vault_max_instances", "shovel_max_instances",
-			"mcp_max_instances", "console_max_instances", "analytics_dashboard_max_instances",
+			"mcp_max_instances",
 			"github_runner_webhook_max_instances",
 			"shovel_trigger_name", "firestore_database_id", "kms_key_ring_name",
 			"kms_crypto_key_name", "outbox_audit_subscription_name", "health_events_subscription_name",
@@ -6556,6 +6378,13 @@ func TestModules_ControlPlaneMonitoring(t *testing.T) {
 		for _, v := range expectedVars {
 			_, exists := vars[v]
 			assert.True(t, exists, "variables.tf missing variable %s", v)
+		}
+		for _, retired := range []string{
+			"console_service_name", "analytics_dashboard_service_name",
+			"console_max_instances", "analytics_dashboard_max_instances",
+		} {
+			_, exists := vars[retired]
+			assert.False(t, exists, "variables.tf must remove retired variable %s", retired)
 		}
 
 		// Assert alert_pagerduty_service_key is sensitive
@@ -8605,7 +8434,7 @@ func TestModules_HubGitHubAppCompanionService_AST(t *testing.T) {
 		}
 	})
 
-	t.Run("ResourcesIAMSecretManagerFirestoreAndConsoleWiring", func(t *testing.T) {
+	t.Run("ResourcesIAMSecretManagerAndFirestoreWiring", func(t *testing.T) {
 		t.Parallel()
 		parser := hclparse.NewParser()
 		mainFile, mainBody := parseHCLFileAST(t, parser, filepath.Join(hubDir, "main.tf"))
@@ -8717,7 +8546,10 @@ func TestModules_HubGitHubAppCompanionService_AST(t *testing.T) {
 		assert.Equal(t, "var.github_app_telemetry_identity_salt", envValues["TELEMETRY_MASTER_SALT"])
 		assert.Equal(t, "var.github_app_telemetry_topic", envValues["TELEMETRY_TOPIC"])
 		assert.Contains(t, envValues["GITHUB_APP_HEALTH_PUSH_SA"], "google_service_account.github_app_health_push_invoker[0].email")
-		assert.Contains(t, envValues["GITHUB_APP_TRUSTED_IAP_PROXIES"], "google_service_account.console_runtime[0].email")
+		_, hasTrustedIAPProxies := envValues["GITHUB_APP_TRUSTED_IAP_PROXIES"]
+		assert.False(t, hasTrustedIAPProxies, "GITHUB_APP_TRUSTED_IAP_PROXIES must be removed with console retirement")
+		_, hasConsoleIAPAudience := envValues["CONSOLE_IAP_AUDIENCE"]
+		assert.False(t, hasConsoleIAPAudience, "CONSOLE_IAP_AUDIENCE must be removed with console retirement")
 		assert.Contains(t, envValues["GITHUB_APP_ALLOWED_PRINCIPALS"], "var.github_app_allowed_principals")
 		assert.NotContains(t, envValues["GITHUB_APP_ALLOWED_PRINCIPALS"], "console_runtime")
 		assert.Equal(t, "google_cloud_run_v2_service.hub.uri", envValues["HUB_URL"])
@@ -8753,28 +8585,9 @@ func TestModules_HubGitHubAppCompanionService_AST(t *testing.T) {
 		require.NotNil(t, pushCfgBlk, "github_app_health_events_push missing push_config")
 		assert.Equal(t, `"${google_cloud_run_v2_service.github_app[0].uri}/webhooks/hub-health"`, getExprSource(mainFile, pushCfgBlk.Body.Attributes["push_endpoint"].Expr))
 
-		// Verify Console env wiring for GITHUB_APP_URL & GITHUB_APP_OIDC_AUDIENCE.
-		consoleSvc := resources["google_cloud_run_v2_service.console"]
-		require.NotNil(t, consoleSvc)
-		consoleEnv := make(map[string]string)
-		for _, tBlk := range consoleSvc.Body.Blocks {
-			if tBlk.Type == "template" {
-				for _, cBlk := range tBlk.Body.Blocks {
-					if cBlk.Type == "containers" {
-						for _, envBlk := range cBlk.Body.Blocks {
-							if envBlk.Type == "env" {
-								n := strings.Trim(getExprSource(mainFile, envBlk.Body.Attributes["name"].Expr), `"`)
-								if v, ok := envBlk.Body.Attributes["value"]; ok {
-									consoleEnv[n] = getExprSource(mainFile, v.Expr)
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-		assert.Contains(t, consoleEnv["GITHUB_APP_URL"], "google_cloud_run_v2_service.github_app[0].uri")
-		assert.Contains(t, consoleEnv["GITHUB_APP_OIDC_AUDIENCE"], "var.github_app_enabled")
+		// Verify retired Console companion service resources are absent.
+		assert.Nil(t, resources["google_service_account.console_runtime"], "console_runtime must be retired")
+		assert.Nil(t, resources["google_cloud_run_v2_service.console"], "google_cloud_run_v2_service.console must be retired")
 	})
 }
 

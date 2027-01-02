@@ -37,12 +37,8 @@ module "monitoring_control_plane" {
 | `alert_notification_channels` | `list(string)` | `[]` | no | List of Cloud Monitoring notification channel IDs for alert routing |
 | `alert_pagerduty_service_key` | `string` | (sensitive) | yes | PagerDuty integration service key for Tier 1 paging |
 | `alert_slack_channel` | `string` | `""` | no | Slack notification channel name (e.g. #supercargo-sre) |
-| `analytics_dashboard_max_instances` | `number` | `5` | no | Max instances configured for Analytics Dashboard Cloud Run service |
-| `analytics_dashboard_service_name` | `string` | `"analytics-dashboard"` | no | Cloud Run service name for Analytics Dashboard |
 | `analytics_job_names` | `list(string)` | `["analytics-collector", "analytics-detector"]` | no | List of Cloud Run Job names for analytics collector/detector execution failure alerts |
 | `analytics_runner_job_name` | `string` | `"analytics-runner"` | no | Cloud Run Job name for Analytics Runner |
-| `console_max_instances` | `number` | `5` | no | Max instances configured for Console Cloud Run service |
-| `console_service_name` | `string` | `"console"` | no | Cloud Run service name for Supercargo Console |
 | `control_plane_error_spike_threshold` | `number` | `10` | no | Threshold for control-plane ERROR log spike alert (>10 errors / 5m per service) |
 | `dataform_events_dlq_subscription_name` | `string` | `"dataform-events-dlq-sub"` | no | Pub/Sub pull subscription name for Dataform DLQ inspection |
 | `dataform_events_push_subscription_name` | `string` | `"hub-dataform-events-push"` | no | Pub/Sub subscription name for Dataform events push |
