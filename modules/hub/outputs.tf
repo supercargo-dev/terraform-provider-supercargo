@@ -83,6 +83,16 @@ output "mcp_service_account_email" {
   value       = var.mcp_enabled ? google_service_account.mcp_runtime[0].email : null
 }
 
+output "mcp_bigquery_job_user_enabled" {
+  description = "Whether opt-in BigQuery jobUser IAM is enabled for the Supercargo MCP companion service"
+  value       = var.mcp_enabled && var.mcp_bigquery_enabled
+}
+
+output "mcp_bigquery_viewer_datasets" {
+  description = "Sorted list of BigQuery dataset IDs granted dataset-scoped roles/bigquery.dataViewer to Supercargo MCP"
+  value       = var.mcp_enabled && var.mcp_bigquery_enabled ? sort(distinct(var.mcp_bigquery_viewer_datasets)) : []
+}
+
 output "github_app_service_url" {
   description = "The URI of the Supercargo GitHub App companion Cloud Run service"
   value       = var.github_app_enabled ? google_cloud_run_v2_service.github_app[0].uri : null

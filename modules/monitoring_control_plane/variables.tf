@@ -53,18 +53,6 @@ variable "mcp_service_name" {
   default     = "supercargo-mcp"
 }
 
-variable "console_service_name" {
-  description = "Cloud Run service name for Supercargo Console"
-  type        = string
-  default     = "console"
-}
-
-variable "analytics_dashboard_service_name" {
-  description = "Cloud Run service name for Analytics Dashboard"
-  type        = string
-  default     = "analytics-dashboard"
-}
-
 variable "github_runner_webhook_service_name" {
   description = "Cloud Run service name for GitHub Runner Webhook"
   type        = string
@@ -93,18 +81,6 @@ variable "shovel_max_instances" {
 
 variable "mcp_max_instances" {
   description = "Max instances configured for Supercargo MCP Cloud Run service"
-  type        = number
-  default     = 5
-}
-
-variable "console_max_instances" {
-  description = "Max instances configured for Console Cloud Run service"
-  type        = number
-  default     = 5
-}
-
-variable "analytics_dashboard_max_instances" {
-  description = "Max instances configured for Analytics Dashboard Cloud Run service"
   type        = number
   default     = 5
 }

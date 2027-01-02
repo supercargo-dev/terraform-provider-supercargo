@@ -292,10 +292,10 @@ func TestErrorSpikeAlert(t *testing.T) {
 		"var.gateway_service_name",
 		"var.shovel_service_name",
 		"var.mcp_service_name",
-		"var.console_service_name",
 	} {
 		assert.Contains(t, svcListSrc, v)
 	}
+	assert.NotContains(t, svcListSrc, "var.console_service_name")
 	assert.Contains(t, svcListSrc, "s != null && s != \"\"")
 
 	svcFilterExpr, ok := locals["control_plane_error_log_service_filter"]
@@ -653,12 +653,82 @@ func TestBoundaryMatrixAndSafety(t *testing.T) {
 			return 1, strings.Join(clean, " OR ")
 		}
 
-		cnt, flt := evalServiceFilter(true, []any{"hub", nil, "gateway", "", "console"})
+		cnt, flt := evalServiceFilter(true, []any{"hub", nil, "gateway", "", "supercargo-mcp"})
 		assert.Equal(t, 1, cnt)
-		assert.Equal(t, `"hub" OR "gateway" OR "console"`, flt)
+		assert.Equal(t, `"hub" OR "gateway" OR "supercargo-mcp"`, flt)
 
 		cntEmpty, fltEmpty := evalServiceFilter(true, []any{"", nil, ""})
 		assert.Equal(t, 0, cntEmpty)
 		assert.Equal(t, "", fltEmpty)
+	})
+}
+
+func TestMonitoringControlPlane_ConsoleAndAnalyticsDashboardRetired(t *testing.T) {
+	t.Parallel()
+
+	t.Run("AC4_VariablesCleaned", func(t *testing.T) {
+		t.Parallel()
+		_, varsBody := parseModuleHCLFile(t, "variables.tf")
+		vars := findVariableBlocks(varsBody)
+
+		for _, retired := range []string{
+			"console_service_name",
+			"console_max_instances",
+			"analytics_dashboard_service_name",
+			"analytics_dashboard_max_instances",
+		} {
+			_, exists := vars[retired]
+			assert.False(t, exists, "variables.tf must remove retired variable %s", retired)
+		}
+
+		for _, retained := range []string{"mcp_service_name", "mcp_max_instances"} {
+			_, exists := vars[retained]
+			assert.True(t, exists, "variables.tf must retain %s", retained)
+		}
+	})
+
+	t.Run("AC4_MainLocalsCleaned", func(t *testing.T) {
+		t.Parallel()
+		mainFile, mainBody := parseModuleHCLFile(t, "main.tf")
+		locals := findLocals(mainBody)
+
+		rawSvcsExpr, ok := locals["raw_control_plane_services"]
+		require.True(t, ok, "main.tf missing local.raw_control_plane_services")
+		rawSvcsSrc := exprSource(mainFile, rawSvcsExpr)
+		assert.NotContains(t, rawSvcsSrc, "console_service_name")
+		assert.NotContains(t, rawSvcsSrc, "analytics_dashboard")
+		assert.Contains(t, rawSvcsSrc, "var.mcp_service_name")
+
+		errLogExpr, ok := locals["control_plane_error_log_services"]
+		require.True(t, ok, "main.tf missing local.control_plane_error_log_services")
+		errLogSrc := exprSource(mainFile, errLogExpr)
+		assert.NotContains(t, errLogSrc, "var.console_service_name")
+		assert.Contains(t, errLogSrc, "var.mcp_service_name")
+	})
+
+	t.Run("AC4_DashboardsSection4AndSLOsClean", func(t *testing.T) {
+		t.Parallel()
+		dashFile, dashBody := parseModuleHCLFile(t, "dashboards.tf")
+		dashboards := findResourceBlocks(dashBody, "google_monitoring_dashboard")
+		govDash, ok := dashboards["governance_privacy"]
+		require.True(t, ok, "dashboards.tf missing google_monitoring_dashboard.governance_privacy")
+
+		dashJSONSrc := exprSource(dashFile, govDash.Body.Attributes["dashboard_json"].Expr)
+		assert.Contains(t, dashJSONSrc, "Companion Service Interactions")
+		assert.Contains(t, dashJSONSrc, "### Section 4: Companion Service Interactions (Supercargo MCP)")
+		assert.Contains(t, dashJSONSrc, "MCP Companion Service Requests")
+		assert.Contains(t, dashJSONSrc, "MCP Companion Service P99 Latency")
+		assert.Contains(t, dashJSONSrc, "run.googleapis.com/request_latencies")
+		assert.Contains(t, dashJSONSrc, "ALIGN_PERCENTILE_99")
+		assert.NotContains(t, dashJSONSrc, "Console Companion Service Requests")
+		assert.NotContains(t, dashJSONSrc, "var.console_service_name")
+		assert.NotContains(t, dashJSONSrc, "Console Direct IAP")
+		assert.NotContains(t, dashJSONSrc, "analytics_dashboard")
+
+		sloFile, sloBody := parseModuleHCLFile(t, "slos.tf")
+		sloSrc := string(sloFile.Bytes)
+		assert.NotContains(t, strings.ToLower(sloSrc), "console")
+		assert.NotContains(t, strings.ToLower(sloSrc), "analytics_dashboard")
+		assert.NotEmpty(t, sloBody.Blocks)
 	})
 }

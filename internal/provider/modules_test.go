@@ -6359,10 +6359,10 @@ func TestModules_ControlPlaneMonitoring(t *testing.T) {
 		expectedVars := []string{
 			"project_id", "environment", "name_suffix", "region",
 			"hub_service_name", "vault_service_name", "shovel_service_name",
-			"mcp_service_name", "console_service_name", "analytics_dashboard_service_name",
+			"mcp_service_name",
 			"github_runner_webhook_service_name",
 			"hub_max_instances", "vault_max_instances", "shovel_max_instances",
-			"mcp_max_instances", "console_max_instances", "analytics_dashboard_max_instances",
+			"mcp_max_instances",
 			"github_runner_webhook_max_instances",
 			"shovel_trigger_name", "firestore_database_id", "kms_key_ring_name",
 			"kms_crypto_key_name", "outbox_audit_subscription_name", "health_events_subscription_name",
@@ -6378,6 +6378,13 @@ func TestModules_ControlPlaneMonitoring(t *testing.T) {
 		for _, v := range expectedVars {
 			_, exists := vars[v]
 			assert.True(t, exists, "variables.tf missing variable %s", v)
+		}
+		for _, retired := range []string{
+			"console_service_name", "analytics_dashboard_service_name",
+			"console_max_instances", "analytics_dashboard_max_instances",
+		} {
+			_, exists := vars[retired]
+			assert.False(t, exists, "variables.tf must remove retired variable %s", retired)
 		}
 
 		// Assert alert_pagerduty_service_key is sensitive

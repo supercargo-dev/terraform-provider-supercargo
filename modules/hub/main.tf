@@ -2,6 +2,7 @@ locals {
   bq_location                  = var.bigquery_location != "" ? var.bigquery_location : var.region
   default_dataform_sink_filter = "resource.type = \"dataform.googleapis.com/Repository\" AND (jsonPayload.terminalState:* OR protoPayload.@type = \"type.googleapis.com/google.cloud.dataform.v1alpha2.WorkflowInvocation\" OR jsonPayload.@type = \"type.googleapis.com/google.cloud.dataform.logging.v1.WorkflowInvocationCompletionLogEntry\" OR jsonPayload.@type = \"type.googleapis.com/google.cloud.dataform.v1alpha2.WorkflowInvocationCompletionLogEntry\")"
   default_job_sink_filter      = "resource.type = \"cloud_run_job\" AND (log_name =~ \"run.googleapis.com%2Fjob-execution-result\" OR textPayload =~ \"Completed with status:\")"
+  mcp_sa_email                 = "supercargo-mcp-sa${var.name_suffix != "" ? "-${var.name_suffix}" : ""}@${var.project_id}.iam.gserviceaccount.com"
   context_set_iam_bindings_flat = {
     for item in flatten([
       for entry_group_id, cfg in var.context_set_iam_bindings : concat(
@@ -2646,6 +2647,23 @@ resource "google_cloud_run_v2_service_iam_member" "mcp_invokers" {
   name     = google_cloud_run_v2_service.mcp[0].name
   role     = "roles/run.invoker"
   member   = each.value
+}
+
+resource "google_project_iam_member" "mcp_bq_job_user" {
+  count      = var.mcp_enabled && var.mcp_bigquery_enabled ? 1 : 0
+  project    = var.project_id
+  role       = "roles/bigquery.jobUser"
+  member     = "serviceAccount:${local.mcp_sa_email}"
+  depends_on = [google_project_service.hub_apis, google_service_account.mcp_runtime]
+}
+
+resource "google_bigquery_dataset_iam_member" "mcp_bq_dataset_viewer" {
+  for_each   = var.mcp_enabled && var.mcp_bigquery_enabled ? toset(var.mcp_bigquery_viewer_datasets) : toset([])
+  project    = var.project_id
+  dataset_id = each.value
+  role       = "roles/bigquery.dataViewer"
+  member     = "serviceAccount:${local.mcp_sa_email}"
+  depends_on = [google_project_service.hub_apis, google_service_account.mcp_runtime]
 }
 
 # ----------------------------------------------------------------------------------------------------------------------

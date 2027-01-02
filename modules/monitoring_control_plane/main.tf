@@ -98,18 +98,6 @@ locals {
       display       = "Supercargo MCP"
       tier          = "Tier 2"
     }
-    console = {
-      name          = var.console_service_name
-      max_instances = var.console_max_instances
-      display       = "Console"
-      tier          = "Tier 2"
-    }
-    analytics_dashboard = {
-      name          = var.analytics_dashboard_service_name
-      max_instances = var.analytics_dashboard_max_instances
-      display       = "Analytics Dashboard"
-      tier          = "Tier 2"
-    }
     github_runner_webhook = {
       name          = var.github_runner_webhook_service_name
       max_instances = var.github_runner_webhook_max_instances
@@ -159,7 +147,6 @@ locals {
       var.gateway_service_name,
       var.shovel_service_name,
       var.mcp_service_name,
-      var.console_service_name,
     ] : s if s != null && s != ""
   ]
 

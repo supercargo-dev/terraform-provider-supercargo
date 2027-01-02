@@ -190,6 +190,27 @@ variable "mcp_oidc_audience" {
   default     = ""
 }
 
+variable "mcp_bigquery_enabled" {
+  description = "Whether to grant opt-in least-privilege BigQuery IAM (roles/bigquery.jobUser on var.project_id and dataset-scoped roles/bigquery.dataViewer on var.mcp_bigquery_viewer_datasets) to supercargo-mcp-sa when mcp_enabled is true"
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "mcp_bigquery_viewer_datasets" {
+  description = "BigQuery dataset IDs within var.project_id granted dataset-scoped roles/bigquery.dataViewer for supercargo-mcp when mcp_bigquery_enabled is true"
+  type        = list(string)
+  default     = []
+  nullable    = false
+  validation {
+    condition = alltrue([
+      for ds in var.mcp_bigquery_viewer_datasets :
+      can(regex("^[A-Za-z0-9_]+$", ds)) && length(ds) <= 1024
+    ])
+    error_message = "Each entry in mcp_bigquery_viewer_datasets must be a valid BigQuery dataset ID matching ^[A-Za-z0-9_]{1,1024}$ (letters, digits, and underscores only; project-wide wildcards are not permitted)."
+  }
+}
+
 variable "enable_health_mesh" {
   description = "Whether to provision the Pub/Sub health events mesh, BigQuery catalog dataset, and streaming subscription"
   type        = bool

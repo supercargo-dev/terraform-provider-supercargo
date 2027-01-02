@@ -716,7 +716,7 @@ resource "google_monitoring_dashboard" "governance_privacy" {
           widget = {
             title = "Companion Service Interactions"
             text = {
-              content = "### Section 4: Companion Service Interactions (Supercargo MCP & Console Direct IAP)"
+              content = "### Section 4: Companion Service Interactions (Supercargo MCP)"
               format  = "MARKDOWN"
             }
           }
@@ -752,16 +752,16 @@ resource "google_monitoring_dashboard" "governance_privacy" {
           width  = 6
           height = 3
           widget = {
-            title = "Console Companion Service Requests"
+            title = "MCP Companion Service P99 Latency"
             xyChart = {
               dataSets = [
                 {
                   timeSeriesQuery = {
                     timeSeriesFilter = {
-                      filter = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${var.console_service_name}\" AND metric.type=\"run.googleapis.com/request_count\""
+                      filter = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"${var.mcp_service_name}\" AND metric.type=\"run.googleapis.com/request_latencies\""
                       aggregation = {
                         alignmentPeriod  = "60s"
-                        perSeriesAligner = "ALIGN_RATE"
+                        perSeriesAligner = "ALIGN_PERCENTILE_99"
                       }
                     }
                   }
