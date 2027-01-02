@@ -104,7 +104,7 @@ func TestModules_SharedRepairRelay_AST(t *testing.T) {
 
 		locals := spLocalsMap(mainFile)
 		assert.Contains(t, locals["candidate_push_sa_id"], "sc-push-${var.domain}")
-		assert.Contains(t, locals["computed_push_invoker_sa_id"], "regexreplace(substr(local.candidate_push_sa_id, 0, 23)")
+		assert.Contains(t, locals["computed_push_invoker_sa_id"], `replace(substr(local.candidate_push_sa_id, 0, 23), "/-+$/", "")`)
 		assert.Contains(t, locals["computed_push_invoker_sa_id"], "substr(sha256(local.candidate_push_sa_id), 0, 6)")
 		assert.Contains(t, locals["computed_push_invoker_sa_email"], "${local.computed_push_invoker_sa_id}@${var.project_id}.iam.gserviceaccount.com")
 		assert.Contains(t, locals["push_invoker_sa_email"], "var.push_invoker_sa_email")
@@ -242,7 +242,7 @@ func TestModules_SharedRepairRelay_SAParity(t *testing.T) {
 
 	files := parseSharedPlaneModuleFiles(t, "shared_repair_relay", []string{"main.tf"})
 	locals := spLocalsMap(files["main.tf"])
-	assert.Contains(t, locals["computed_push_invoker_sa_id"], `regexreplace(substr(local.candidate_push_sa_id, 0, 23), "-+$", "")`)
+	assert.Contains(t, locals["computed_push_invoker_sa_id"], `replace(substr(local.candidate_push_sa_id, 0, 23), "/-+$/", "")`)
 	assert.Contains(t, locals["computed_push_invoker_sa_id"], `substr(sha256(local.candidate_push_sa_id), 0, 6)`)
 	assert.Contains(t, locals["computed_push_invoker_sa_email"], `${local.computed_push_invoker_sa_id}@${var.project_id}.iam.gserviceaccount.com`)
 

@@ -476,8 +476,8 @@ func TestModules_DataProduct_DLTIngress(t *testing.T) {
 		assert.Contains(t, dltContent, "length(local.candidate_scheduler_sa) <= 30", "dlt_scheduler_sa_id must guard length <= 30")
 		assert.Contains(t, dltContent, "md5(local.candidate_runner_sa)", "dlt_runner_sa_id must hash candidate using md5")
 		assert.Contains(t, dltContent, "md5(local.candidate_scheduler_sa)", "dlt_scheduler_sa_id must hash candidate using md5")
-		assert.Contains(t, dltContent, `regexreplace(substr(local.candidate_runner_sa, 0, 23), "-+$", "")`, "dlt_runner_sa_id must strip trailing hyphens before hash suffix")
-		assert.Contains(t, dltContent, `regexreplace(substr(local.candidate_scheduler_sa, 0, 23), "-+$", "")`, "dlt_scheduler_sa_id must strip trailing hyphens before hash suffix")
+		assert.Contains(t, dltContent, `replace(substr(local.candidate_runner_sa, 0, 23), "/-+$/", "")`, "dlt_runner_sa_id must strip trailing hyphens before hash suffix")
+		assert.Contains(t, dltContent, `replace(substr(local.candidate_scheduler_sa, 0, 23), "/-+$/", "")`, "dlt_scheduler_sa_id must strip trailing hyphens before hash suffix")
 
 		// Table-driven matrix testing collision-resistant SA derivation algorithm
 		deriveSA := func(cand string) string {

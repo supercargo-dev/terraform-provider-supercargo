@@ -347,7 +347,7 @@ func TestModules_SharedDomain_IngressAndSA_AST(t *testing.T) {
 
 	locals := spLocalsMap(mainFile)
 	assert.Contains(t, locals["candidate_push_sa_id"], "sc-push-${var.domain}")
-	assert.Contains(t, locals["push_invoker_sa_id"], "regexreplace(substr(local.candidate_push_sa_id, 0, 23)")
+	assert.Contains(t, locals["push_invoker_sa_id"], `replace(substr(local.candidate_push_sa_id, 0, 23), "/-+$/", "")`)
 	assert.Contains(t, locals["push_invoker_sa_id"], "substr(sha256(local.candidate_push_sa_id), 0, 6)")
 	assert.Contains(t, locals["push_invoker_sa_email"], "${local.push_invoker_sa_id}@${var.project_id}.iam.gserviceaccount.com")
 	assert.NotContains(t, mainStr, "trimright(")
@@ -535,10 +535,10 @@ func TestModules_SharedDomain_LandingTablesAndSubscriptions_AST(t *testing.T) {
 func TestModules_SharedPushInvokerSA_GoHCLParity(t *testing.T) {
 	t.Parallel()
 
-	// Verify HCL uses regexreplace("-+$", "") matching Go strings.TrimRight(..., "-")
+	// Verify HCL uses replace(..., "/-+$/", "") matching Go strings.TrimRight(..., "-")
 	files := parseSharedPlaneModuleFiles(t, "shared_domain", []string{"main.tf"})
 	locals := spLocalsMap(files["main.tf"])
-	assert.Contains(t, locals["push_invoker_sa_id"], `regexreplace(substr(local.candidate_push_sa_id, 0, 23), "-+$", "")`)
+	assert.Contains(t, locals["push_invoker_sa_id"], `replace(substr(local.candidate_push_sa_id, 0, 23), "/-+$/", "")`)
 
 	cases := []struct {
 		name      string

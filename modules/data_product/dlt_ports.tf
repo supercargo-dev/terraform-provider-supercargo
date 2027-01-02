@@ -19,7 +19,7 @@ locals {
   }
 
   raw_gsheet_state_bucket  = lower(replace("${var.dlt_gsheet_state_bucket_prefix}${var.project_id}-${local.product_id}-dlt-state", "_", "-"))
-  gsheet_state_bucket_name = length(local.raw_gsheet_state_bucket) <= 63 ? local.raw_gsheet_state_bucket : "${substr(regexreplace(substr(local.raw_gsheet_state_bucket, 0, 56), "-+$", ""), 0, 56)}-${substr(md5(local.raw_gsheet_state_bucket), 0, 6)}"
+  gsheet_state_bucket_name = length(local.raw_gsheet_state_bucket) <= 63 ? local.raw_gsheet_state_bucket : "${replace(substr(local.raw_gsheet_state_bucket, 0, 56), "/-+$/", "")}-${substr(md5(local.raw_gsheet_state_bucket), 0, 6)}"
 
   gsheet_custom_invoker_bindings = {
     for pair in flatten([
@@ -38,12 +38,12 @@ locals {
 
   # AC-2: Collision-resistant Runner Service Account ID and Email
   candidate_runner_sa = var.dlt_runner_service_account_id != "" ? var.dlt_runner_service_account_id : "dlt-r-${local.product_id}${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
-  dlt_runner_sa_id    = length(local.candidate_runner_sa) <= 30 ? local.candidate_runner_sa : "${substr(regexreplace(substr(local.candidate_runner_sa, 0, 23), "-+$", ""), 0, 23)}-${substr(md5(local.candidate_runner_sa), 0, 6)}"
+  dlt_runner_sa_id    = length(local.candidate_runner_sa) <= 30 ? local.candidate_runner_sa : "${replace(substr(local.candidate_runner_sa, 0, 23), "/-+$/", "")}-${substr(md5(local.candidate_runner_sa), 0, 6)}"
   dlt_runner_sa_email = "${local.dlt_runner_sa_id}@${var.project_id}.iam.gserviceaccount.com"
 
   # AC-2: Collision-resistant Scheduler Service Account ID and Email
   candidate_scheduler_sa = var.dlt_scheduler_service_account_id != "" ? var.dlt_scheduler_service_account_id : "dlt-s-${local.product_id}${var.name_suffix != "" ? "-${var.name_suffix}" : ""}"
-  dlt_scheduler_sa_id    = length(local.candidate_scheduler_sa) <= 30 ? local.candidate_scheduler_sa : "${substr(regexreplace(substr(local.candidate_scheduler_sa, 0, 23), "-+$", ""), 0, 23)}-${substr(md5(local.candidate_scheduler_sa), 0, 6)}"
+  dlt_scheduler_sa_id    = length(local.candidate_scheduler_sa) <= 30 ? local.candidate_scheduler_sa : "${replace(substr(local.candidate_scheduler_sa, 0, 23), "/-+$/", "")}-${substr(md5(local.candidate_scheduler_sa), 0, 6)}"
   dlt_scheduler_sa_email = "${local.dlt_scheduler_sa_id}@${var.project_id}.iam.gserviceaccount.com"
 }
 

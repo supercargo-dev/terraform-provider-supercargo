@@ -9,7 +9,7 @@ locals {
 
   # Plan-time deterministic SA identity with 30-char MD5 truncation
   candidate_sa          = var.service_account_id != "" ? var.service_account_id : "bento-${local.product_slug_clean}-${local.port_slug}${local.name_suffix_part}"
-  service_account_id    = length(local.candidate_sa) <= 30 ? local.candidate_sa : "${substr(regexreplace(substr(local.candidate_sa, 0, 23), "-+$", ""), 0, 23)}-${substr(md5(local.candidate_sa), 0, 6)}"
+  service_account_id    = length(local.candidate_sa) <= 30 ? local.candidate_sa : "${replace(substr(local.candidate_sa, 0, 23), "/-+$/", "")}-${substr(md5(local.candidate_sa), 0, 6)}"
   service_account_email = "${local.service_account_id}@${var.project_id}.iam.gserviceaccount.com"
 
   # Port-scoped Secret Manager secret name for /etc/bento/config.yaml

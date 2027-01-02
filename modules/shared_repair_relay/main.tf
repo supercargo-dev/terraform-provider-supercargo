@@ -1,6 +1,6 @@
 locals {
   candidate_push_sa_id           = "sc-push-${var.domain}"
-  computed_push_invoker_sa_id    = length(local.candidate_push_sa_id) <= 30 ? local.candidate_push_sa_id : "${regexreplace(substr(local.candidate_push_sa_id, 0, 23), "-+$", "")}-${substr(sha256(local.candidate_push_sa_id), 0, 6)}"
+  computed_push_invoker_sa_id    = length(local.candidate_push_sa_id) <= 30 ? local.candidate_push_sa_id : "${replace(substr(local.candidate_push_sa_id, 0, 23), "/-+$/", "")}-${substr(sha256(local.candidate_push_sa_id), 0, 6)}"
   computed_push_invoker_sa_email = "${local.computed_push_invoker_sa_id}@${var.project_id}.iam.gserviceaccount.com"
   push_invoker_sa_email          = trimspace(var.push_invoker_sa_email) != "" ? trimspace(var.push_invoker_sa_email) : local.computed_push_invoker_sa_email
   push_invoker_sa_id             = split("@", local.push_invoker_sa_email)[0]
