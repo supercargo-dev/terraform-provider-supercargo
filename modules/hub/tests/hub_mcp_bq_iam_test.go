@@ -133,7 +133,7 @@ func TestHubConsoleRetired(t *testing.T) {
 
 var mcpBQDatasetIDRegex = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 
-var bearerTokenRedactor = regexp.MustCompile(`(?i)Bearer\s+[^\s"']+`)
+var bearerTokenRedactor = regexp.MustCompile(`(?i)Bearer\s+[^\s]*`)
 
 func scrubMCPTestError(msg string) string {
 	return bearerTokenRedactor.ReplaceAllString(msg, "Bearer [REDACTED]")
@@ -145,7 +145,7 @@ func validateMCPBQDatasetID(raw any) (string, error) {
 		return "", fmt.Errorf("invalid dataset ID type %T: expected string", raw)
 	}
 	if !mcpBQDatasetIDRegex.MatchString(s) || len(s) > 1024 {
-		return "", fmt.Errorf("%s", scrubMCPTestError(fmt.Sprintf("dataset ID %q must match ^[A-Za-z0-9_]{1,1024}$", s)))
+		return "", fmt.Errorf("dataset ID %q must match ^[A-Za-z0-9_]{1,1024}$", scrubMCPTestError(s))
 	}
 	return s, nil
 }
